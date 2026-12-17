@@ -8,7 +8,10 @@ import {
   isSocialLinkInboundWebhookUrl,
 } from '@/app/lib/social-content/link-import-whatsapp'
 import { getWahaConfig, wahaFetch } from '@/app/lib/waha'
-import { isWorkingWhatsAppSessionStatus } from '@/app/lib/whatsapp/session-status'
+import {
+  isWorkingWhatsAppSessionStatus,
+  normalizeWhatsAppSessionStatus,
+} from '@/app/lib/whatsapp/session-status'
 import { getWhatsAppServerConfig } from '@/app/lib/whatsapp/resolve'
 import { listWhatsAppSessions } from '@/app/lib/whatsapp/sessions'
 
@@ -69,6 +72,18 @@ async function probeCrmWebhookGet(url: string): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/**
+ * WAHA list vs GET /sessions/:name can disagree briefly after a config PUT.
+ * Prefer WORKING from either source so webhook UI matches the session card.
+ */
+function resolveSessionStatusForWebhook(fromDetail: string, fromList: string): string {
+  const detail = normalizeWhatsAppSessionStatus(fromDetail)
+  const list = normalizeWhatsAppSessionStatus(fromList)
+  if (isWorkingWhatsAppSessionStatus(detail)) return detail
+  if (isWorkingWhatsAppSessionStatus(list)) return list
+  return detail || list || 'DISCONNECTED'
 }
 
 function describeWebhookState(input: {
@@ -148,7 +163,8 @@ async function readSessionSocialWebhook(
       status?: string
       config?: { webhooks?: Array<{ url?: string; events?: string[] }> }
     }>(`/api/sessions/${encodeURIComponent(sessionName)}`, {}, { userId })
-    sessionStatus = String(detail?.status || '')
+    const raw = (detail as { status?: string; state?: string })?.status ?? (detail as { state?: string })?.state
+    sessionStatus = raw ? normalizeWhatsAppSessionStatus(raw) : ''
     const hooks = detail?.config?.webhooks ?? []
     const socialHooks = hooks.filter((h) => isSocialLinkInboundWebhookUrl(h.url))
     let match =
@@ -212,7 +228,7 @@ export async function loadSocialLinkWebhookStatus(
         s.name,
         expectedUrl
       )
-      const liveStatus = sessionStatus || s.status
+      const liveStatus = resolveSessionStatusForWebhook(sessionStatus, s.status)
 
       const { state, message } = describeWebhookState({
         enabled: featureEnabled,
@@ -241,9 +257,13 @@ export async function loadSocialLinkWebhookStatus(
   let sessionStatuses = await buildSessionStatuses()
 
   if (autoRepair && cfg.provider === 'waha' && featureEnabled && secretConfigured && expectedUrl) {
-    for (const s of sessionStatuses) {
+  for (const s of sessionStatuses) {
+      const listed = sessionsListed.find((x) => x.name === s.sessionName)
+      const working =
+        isWorkingWhatsAppSessionStatus(s.sessionStatus) ||
+        isWorkingWhatsAppSessionStatus(listed?.status || '')
       const needsRepair =
-        isWorkingWhatsAppSessionStatus(s.sessionStatus) &&
+        working &&
         (s.webhook.state === 'missing' || s.webhook.state === 'misconfigured')
       if (!needsRepair) continue
       try {
