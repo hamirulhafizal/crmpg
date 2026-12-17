@@ -7,6 +7,11 @@ import type {
   TryPostSocialAccount,
 } from '@/app/lib/trypost/types'
 import { isSupportedTryPostPlatform } from '@/app/lib/trypost/types'
+import {
+  fitCaptionForDestination,
+  getContentTypeRule,
+  getPlatformRules,
+} from '@/app/lib/trypost/content-types'
 import { getTryPostClientForUser } from '@/app/lib/trypost/workspaces'
 
 export type CreateSocialPostDestination = {
@@ -112,14 +117,34 @@ export async function createSocialPosts(input: CreateSocialPostsInput) {
     content: content || null,
     media: media.length ? media : undefined,
     destinations: destinationInputs.map((dest) => {
-      const destMedia = (dest.mediaUrls ?? [])
+      const destMedia = (dest.mediaUrls ?? input.mediaUrls ?? [])
         .map((url) => url.trim())
         .filter(Boolean)
         .map((url) => ({ url }))
+      const channel = channelById.get(dest.socialAccountId)
+      const platform = channel?.platform ?? 'instagram'
+      const resolvedContentType =
+        dest.contentType ??
+        input.contentType ??
+        getPlatformRules(platform).default_content_type
+      const typeRule = getContentTypeRule(platform, resolvedContentType)
+      let destContent =
+        dest.content !== undefined ? dest.content : content || null
+      if (destContent && !typeRule?.captionless) {
+        destContent = fitCaptionForDestination({
+          platform,
+          contentType: resolvedContentType,
+          content: String(destContent),
+          accountMaxLength: channel?.max_content_length,
+          mediaCount: destMedia.length || media.length,
+        }).content
+      }
+      if (typeRule?.captionless) destContent = ''
+
       return {
         social_account_id: dest.socialAccountId,
-        content_type: dest.contentType ?? input.contentType ?? null,
-        content: dest.content !== undefined ? dest.content : undefined,
+        content_type: resolvedContentType,
+        content: dest.content !== undefined || destContent ? destContent : undefined,
         media: destMedia.length ? destMedia : undefined,
         meta: dest.meta && Object.keys(dest.meta).length ? dest.meta : undefined,
       }

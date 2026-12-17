@@ -6,13 +6,19 @@ import { adminFetch } from '@/app/lib/admin-api-client'
 import type { SocialCalendarEvent, TryPostSocialAccount } from '@/app/lib/trypost/types'
 import {
   addDays,
+  addMonths,
+  dateKeyFromParts,
+  formatMonthYearLabel,
   formatTimeInZone,
   formatWeekRangeLabel,
+  formatYearLabel,
   localDateKey,
+  monthGridDays,
   partsInTimeZone,
   platformLabel,
   platformShort,
   platformVisual,
+  startOfMonth,
   startOfWeekMonday,
 } from '@/app/lib/trypost/calendar-shared'
 import { SocialChannelsPanel } from '@/app/(crm)/social-scheduling/_components/SocialChannelsPanel'
@@ -26,7 +32,7 @@ const HOURS = Array.from({ length: 24 }, (_, i) => i)
 const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 
 type ViewMode = 'calendar' | 'list'
-type RangeMode = 'week' | 'day'
+type RangeMode = 'week' | 'day' | 'month' | 'year'
 
 type Props = {
   events: SocialCalendarEvent[]
@@ -244,13 +250,7 @@ export function SocialScheduleCalendar({
   // Avoid SSR/client date mismatch for "today" highlight and week cursor.
   const todayKey = mounted ? localDateKey(new Date().toISOString(), timeZone) : ''
   const weekStart = useMemo(() => startOfWeekMonday(cursor), [cursor])
-
-  useEffect(() => {
-    const el = scrollRef.current
-    if (!el) return
-    // Start near early morning like TryPost week view.
-    el.scrollTop = Math.max(0, 2 * HOUR_HEIGHT - 8)
-  }, [viewMode, rangeMode, weekStart])
+  const monthCursor = useMemo(() => startOfMonth(cursor), [cursor])
 
   const filtered = useMemo(() => {
     return events.filter((e) => {
@@ -260,39 +260,63 @@ export function SocialScheduleCalendar({
     })
   }, [events, channelFilter, statusFilter])
 
-  const effectiveRangeMode: RangeMode = isMobile ? 'day' : rangeMode
+  const effectiveRangeMode: RangeMode =
+    isMobile && rangeMode === 'week' ? 'day' : rangeMode
 
-  const visibleDays = useMemo(() => {
-    if (effectiveRangeMode === 'day') {
-      return [new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate())]
-    }
-    return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
-  }, [effectiveRangeMode, cursor, weekStart])
-
-  const dayKeys = useMemo(
-    () =>
-      visibleDays.map((d) => {
-        const y = d.getFullYear()
-        const m = String(d.getMonth() + 1).padStart(2, '0')
-        const day = String(d.getDate()).padStart(2, '0')
-        return `${y}-${m}-${day}`
-      }),
-    [visibleDays]
-  )
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    if (effectiveRangeMode !== 'week' && effectiveRangeMode !== 'day') return
+    el.scrollTop = Math.max(0, 2 * HOUR_HEIGHT - 8)
+  }, [viewMode, effectiveRangeMode, weekStart])
 
   const eventsByDay = useMemo(() => {
     const map = new Map<string, SocialCalendarEvent[]>()
-    for (const key of dayKeys) map.set(key, [])
     for (const event of filtered) {
+      if (!event.at) continue
       const key = localDateKey(event.at, timeZone)
-      if (!map.has(key)) continue
-      map.get(key)!.push(event)
+      const list = map.get(key) ?? []
+      list.push(event)
+      map.set(key, list)
     }
     for (const list of map.values()) {
       list.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     }
     return map
-  }, [filtered, dayKeys, timeZone])
+  }, [filtered, timeZone])
+
+  const eventsCountByMonthKey = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const event of filtered) {
+      if (!event.at) continue
+      const mk = localDateKey(event.at, timeZone).slice(0, 7)
+      map.set(mk, (map.get(mk) ?? 0) + 1)
+    }
+    return map
+  }, [filtered, timeZone])
+
+  const visibleDays = useMemo(() => {
+    if (effectiveRangeMode === 'day') {
+      return [new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate())]
+    }
+    if (effectiveRangeMode === 'week') {
+      return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
+    }
+    return []
+  }, [effectiveRangeMode, cursor, weekStart])
+
+  const dayKeys = useMemo(() => visibleDays.map((d) => dateKeyFromParts(d)), [visibleDays])
+
+  const monthGrid = useMemo(
+    () => (effectiveRangeMode === 'month' ? monthGridDays(cursor) : []),
+    [effectiveRangeMode, cursor]
+  )
+
+  const yearMonths = useMemo(() => {
+    if (effectiveRangeMode !== 'year') return []
+    const y = cursor.getFullYear()
+    return Array.from({ length: 12 }, (_, m) => new Date(y, m, 1))
+  }, [effectiveRangeMode, cursor])
 
   const undated = useMemo(
     () => filtered.filter((e) => e.kind === 'draft' && !e.at),
@@ -315,15 +339,40 @@ export function SocialScheduleCalendar({
 
   const goToday = () => setCursor(new Date())
 
-  const rangeLabel =
-    effectiveRangeMode === 'day'
-      ? cursor.toLocaleDateString(undefined, {
-          weekday: isMobile ? 'short' : 'long',
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-        })
-      : formatWeekRangeLabel(weekStart)
+  const shiftRange = (direction: -1 | 1) => {
+    setCursor((d) => {
+      if (effectiveRangeMode === 'day') return addDays(d, direction)
+      if (effectiveRangeMode === 'week') return addDays(d, direction * 7)
+      if (effectiveRangeMode === 'month') return addMonths(d, direction)
+      return new Date(d.getFullYear() + direction, d.getMonth(), 1)
+    })
+  }
+
+  const rangeLabel = (() => {
+    if (effectiveRangeMode === 'day') {
+      return cursor.toLocaleDateString(undefined, {
+        weekday: isMobile ? 'short' : 'long',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      })
+    }
+    if (effectiveRangeMode === 'month') return formatMonthYearLabel(monthCursor)
+    if (effectiveRangeMode === 'year') return formatYearLabel(cursor.getFullYear())
+    return formatWeekRangeLabel(weekStart)
+  })()
+
+  const openDayDetail = (date: Date) => {
+    setCursor(new Date(date.getFullYear(), date.getMonth(), date.getDate()))
+    if (effectiveRangeMode === 'month' || effectiveRangeMode === 'year') {
+      setRangeMode('day')
+    }
+  }
+
+  const openMonthFromYear = (monthIndex: number) => {
+    setCursor(new Date(cursor.getFullYear(), monthIndex, 1))
+    setRangeMode('month')
+  }
 
   const selectedDayKey = useMemo(() => {
     const y = cursor.getFullYear()
@@ -338,6 +387,149 @@ export function SocialScheduleCalendar({
     () => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)),
     [weekStart]
   )
+
+  const scrollSurfaceClass =
+    'min-h-0 flex-1 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] touch-pan-y'
+
+  const renderMonthGrid = (compact: boolean) => {
+    const monthIndex = monthCursor.getMonth()
+    return (
+      <div className={scrollSurfaceClass}>
+        <div
+          className={`grid grid-cols-7 gap-px overflow-hidden rounded-xl border border-white/10 bg-white/10 ${
+            compact ? 'm-2' : 'm-3'
+          }`}
+        >
+          {DAY_NAMES.map((name) => (
+            <div
+              key={name}
+              className="bg-[#121214] px-1 py-2 text-center text-[10px] font-semibold uppercase tracking-wide text-white/45"
+            >
+              {compact ? name.slice(0, 3) : name.slice(0, 3)}
+            </div>
+          ))}
+          {monthGrid.map((date) => {
+            const key = dateKeyFromParts(date)
+            const inMonth = date.getMonth() === monthIndex
+            const isToday = key === todayKey
+            const dayEvents = eventsByDay.get(key) ?? []
+            const maxChips = compact ? 2 : 3
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => openDayDetail(date)}
+                onDoubleClick={(e) => {
+                  e.preventDefault()
+                  openComposer(key)
+                }}
+                className={`flex min-h-[4.5rem] flex-col items-stretch bg-[#121214] p-1.5 text-left transition sm:min-h-[5.5rem] ${
+                  inMonth ? 'hover:bg-[#1a1a1e]' : 'opacity-40'
+                } ${isToday ? 'ring-1 ring-inset ring-[#7c5cff]/55 bg-[#7c5cff]/[0.08]' : ''}`}
+              >
+                <span
+                  className={`flex size-6 items-center justify-center rounded-full text-xs font-semibold tabular-nums ${
+                    isToday ? 'bg-[#7c5cff] text-white' : 'text-white/80'
+                  }`}
+                >
+                  {date.getDate()}
+                </span>
+                <div className="mt-auto flex flex-col gap-0.5 pt-1">
+                  {dayEvents.slice(0, maxChips).map((event) => (
+                    <span
+                      key={event.id}
+                      className="flex items-center gap-1 truncate rounded bg-white/[0.06] px-1 py-0.5 text-[9px] text-white/70"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setDetailsEvent(event)
+                      }}
+                    >
+                      <PlatformIcon platform={event.platform} />
+                      <span className="truncate tabular-nums">
+                        {formatTimeInZone(event.at, timeZone)}
+                      </span>
+                    </span>
+                  ))}
+                  {dayEvents.length > maxChips && (
+                    <span className="text-[9px] font-medium text-[#c4b5fd]">
+                      +{dayEvents.length - maxChips} more
+                    </span>
+                  )}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    )
+  }
+
+  const renderYearGrid = (compact: boolean) => {
+    const year = cursor.getFullYear()
+    return (
+      <div className={`${scrollSurfaceClass} pb-6`}>
+        <div
+          className={`grid gap-3 ${compact ? 'grid-cols-2 p-3' : 'grid-cols-2 p-4 lg:grid-cols-3 xl:grid-cols-4'}`}
+        >
+        {yearMonths.map((monthStart) => {
+          const m = monthStart.getMonth()
+          const mk = `${year}-${String(m + 1).padStart(2, '0')}`
+          const count = eventsCountByMonthKey.get(mk) ?? 0
+          const miniDays = monthGridDays(monthStart)
+          const isCurrentMonth =
+            year === new Date().getFullYear() && m === new Date().getMonth()
+          return (
+            <button
+              key={mk}
+              type="button"
+              onClick={() => openMonthFromYear(m)}
+              className={`flex flex-col rounded-2xl border border-white/10 bg-[#1a1a1e] p-3 text-left transition hover:border-[#7c5cff]/35 hover:bg-[#202024] ${
+                isCurrentMonth ? 'ring-1 ring-[#7c5cff]/40' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-white/90">
+                  {monthStart.toLocaleDateString(undefined, { month: 'short' })}
+                </span>
+                {count > 0 ? (
+                  <span className="rounded-full bg-[#7c5cff]/20 px-2 py-0.5 text-[10px] font-semibold text-[#d4c8ff]">
+                    {count}
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-white/35">—</span>
+                )}
+              </div>
+              <div className="mt-2 grid grid-cols-7 gap-0.5">
+                {miniDays.map((date) => {
+                  const inMonth = date.getMonth() === m
+                  if (!inMonth) {
+                    return <span key={dateKeyFromParts(date)} className="aspect-square" />
+                  }
+                  const key = dateKeyFromParts(date)
+                  const n = (eventsByDay.get(key) ?? []).length
+                  const isToday = key === todayKey
+                  return (
+                    <span
+                      key={key}
+                      className={`aspect-square rounded-[2px] ${
+                        n > 0
+                          ? 'bg-[#7c5cff]/70'
+                          : isToday
+                            ? 'bg-[#7c5cff]/25 ring-1 ring-[#7c5cff]/50'
+                            : 'bg-white/[0.04]'
+                      }`}
+                      title={n > 0 ? `${n} post${n === 1 ? '' : 's'}` : undefined}
+                    />
+                  )
+                })}
+              </div>
+            </button>
+          )
+        })}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="relative flex h-full min-h-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0f0f12] text-white shadow-xl">
@@ -464,7 +656,7 @@ export function SocialScheduleCalendar({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setCursor((d) => addDays(d, effectiveRangeMode === 'day' ? -1 : -7))}
+            onClick={() => shiftRange(-1)}
             className="rounded-md border border-white/10 px-2.5 py-1.5 text-sm text-white/70 hover:bg-white/5"
             aria-label="Previous"
           >
@@ -472,7 +664,7 @@ export function SocialScheduleCalendar({
           </button>
           <button
             type="button"
-            onClick={() => setCursor((d) => addDays(d, effectiveRangeMode === 'day' ? 1 : 7))}
+            onClick={() => shiftRange(1)}
             className="rounded-md border border-white/10 px-2.5 py-1.5 text-sm text-white/70 hover:bg-white/5"
             aria-label="Next"
           >
@@ -492,12 +684,14 @@ export function SocialScheduleCalendar({
 
         <div className="flex flex-wrap items-center gap-2">
           <select
-            value={isMobile ? 'day' : rangeMode}
+            value={rangeMode}
             onChange={(e) => setRangeMode(e.target.value as RangeMode)}
-            className="rounded-md border border-white/10 bg-[#1a1a1e] px-2 py-1.5 text-xs text-white/80 max-sm:hidden"
+            className="rounded-md border border-white/10 bg-[#1a1a1e] px-2 py-1.5 text-xs text-white/80"
           >
             <option value="week">Week</option>
             <option value="day">Day</option>
+            <option value="month">Month</option>
+            <option value="year">Year</option>
           </select>
 
           <select
@@ -595,6 +789,24 @@ export function SocialScheduleCalendar({
                 ))}
             </ul>
           )}
+        </div>
+      ) : effectiveRangeMode === 'month' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:hidden">
+            {renderMonthGrid(true)}
+          </div>
+          <div className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex">
+            {renderMonthGrid(false)}
+          </div>
+        </div>
+      ) : effectiveRangeMode === 'year' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:hidden">
+            {renderYearGrid(true)}
+          </div>
+          <div className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex">
+            {renderYearGrid(false)}
+          </div>
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

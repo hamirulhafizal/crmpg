@@ -1,6 +1,9 @@
 import { createServiceRoleClient } from '@/app/lib/supabase/service-role'
 import { createSocialPosts } from '@/app/lib/trypost/posts'
-import { defaultContentTypeForPlatform } from '@/app/lib/trypost/content-types'
+import {
+  defaultContentTypeForPlatform,
+  fitCaptionForDestination,
+} from '@/app/lib/trypost/content-types'
 import type { TryPostSocialAccount } from '@/app/lib/trypost/types'
 import { loadTryPostWorkspaceForUser } from '@/app/lib/trypost/workspaces'
 import {
@@ -519,9 +522,17 @@ export async function approveContentBatch(input: {
         const contentType = defaultContentTypeForPlatform(platform, [
           item.media_type === 'video' ? 'video' : 'image',
         ])
+        const caption = String(item.caption)
+        const { content } = fitCaptionForDestination({
+          platform,
+          contentType,
+          content: caption,
+          accountMaxLength: channel?.max_content_length,
+          mediaCount: 1,
+        })
         return {
           socialAccountId,
-          content: item.caption as string,
+          content,
           contentType,
           mediaUrls: [String(item.media_url)],
         }

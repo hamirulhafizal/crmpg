@@ -10,6 +10,10 @@ import { createRequire } from 'node:module'
 
 import { DEALER_FOOTER } from '@/app/lib/social-content/categories'
 import { normalizeVideoForStorage } from '@/app/lib/social-content/chrome-safe-video'
+import {
+  detectSocialLinkPlatform,
+  type SocialLinkPlatform,
+} from '@/app/lib/social-content/link-platform-detect'
 
 const require = createRequire(import.meta.url)
 
@@ -23,12 +27,7 @@ function resolveFfmpegPath(): string | null {
   }
 }
 
-export type SocialLinkPlatform =
-  | 'youtube'
-  | 'instagram'
-  | 'tiktok'
-  | 'facebook'
-  | 'unknown'
+export type { SocialLinkPlatform }
 
 export type SocialLinkMeta = {
   platform: SocialLinkPlatform
@@ -76,29 +75,7 @@ export function normalizeSocialUrl(raw: string): string {
 }
 
 export function detectSocialPlatform(urlStr: string): SocialLinkPlatform {
-  const host = new URL(urlStr).hostname.replace(/^www\./, '').toLowerCase()
-  if (
-    host === 'youtu.be' ||
-    host === 'youtube.com' ||
-    host.endsWith('.youtube.com') ||
-    host === 'm.youtube.com'
-  ) {
-    return 'youtube'
-  }
-  if (host === 'instagram.com' || host.endsWith('.instagram.com')) return 'instagram'
-  if (host === 'tiktok.com' || host.endsWith('.tiktok.com') || host === 'vm.tiktok.com') {
-    return 'tiktok'
-  }
-  if (
-    host === 'facebook.com' ||
-    host.endsWith('.facebook.com') ||
-    host === 'fb.watch' ||
-    host === 'fb.com' ||
-    host.endsWith('.fb.com')
-  ) {
-    return 'facebook'
-  }
-  return 'unknown'
+  return detectSocialLinkPlatform(urlStr)
 }
 
 function usernameFromUrl(platform: SocialLinkPlatform, urlStr: string): string | null {

@@ -500,6 +500,68 @@ export function countHashtags(text: string): number {
   return matches?.length ?? 0
 }
 
+/** Platform caps when media is attached (stricter than TryPost text-only limits). */
+const PLATFORM_MEDIA_CAPTION_MAX: Partial<Record<string, number>> = {
+  threads: 147,
+}
+
+export function getCaptionMaxLength(input: {
+  platform: string
+  contentType: string
+  accountMaxLength?: number
+  mediaCount?: number
+}): number {
+  const rules = getPlatformRules(input.platform)
+  const typeRule = getContentTypeRule(input.platform, input.contentType)
+  if (typeRule?.captionless) return 0
+  let max =
+    input.accountMaxLength && input.accountMaxLength > 0
+      ? input.accountMaxLength
+      : rules.max_content_length
+  const mediaCap = PLATFORM_MEDIA_CAPTION_MAX[input.platform]
+  if (mediaCap != null && (input.mediaCount ?? 0) > 0) {
+    max = Math.min(max, mediaCap)
+  }
+  return max
+}
+
+export function fitCaptionToMaxLength(
+  text: string,
+  maxLen: number
+): { text: string; trimmed: boolean } {
+  if (maxLen <= 0) {
+    const trimmed = text.trim().length > 0
+    return { text: '', trimmed }
+  }
+  const normalized = text.replace(/\r\n/g, '\n')
+  if (normalized.length <= maxLen) {
+    return { text: normalized, trimmed: false }
+  }
+  const ellipsis = '…'
+  const target = Math.max(1, maxLen - ellipsis.length)
+  let cut = normalized.slice(0, target)
+  const lastBreak = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf(' '))
+  if (lastBreak > target * 0.45) cut = cut.slice(0, lastBreak)
+  cut = cut.replace(/[\s.,;:!?\-–—]+$/u, '').trimEnd()
+  return { text: `${cut}${ellipsis}`, trimmed: true }
+}
+
+export function fitCaptionForDestination(input: {
+  platform: string
+  contentType: string
+  content: string
+  accountMaxLength?: number
+  mediaCount?: number
+}): { content: string; trimmed: boolean; maxLength: number } {
+  const typeRule = getContentTypeRule(input.platform, input.contentType)
+  if (typeRule?.captionless) {
+    return { content: '', trimmed: false, maxLength: 0 }
+  }
+  const maxLength = getCaptionMaxLength(input)
+  const { text, trimmed } = fitCaptionToMaxLength(input.content, maxLength)
+  return { content: text, trimmed, maxLength }
+}
+
 export type ComposerIssue = {
   message: string
   severity: 'warning' | 'error'
@@ -519,7 +581,12 @@ export function collectDestinationIssues(input: {
   const issues: ComposerIssue[] = []
   const rules = getPlatformRules(input.platform)
   const typeRule = getContentTypeRule(input.platform, input.contentType)
-  const maxLen = input.accountMaxLength || rules.max_content_length
+  const maxLen = getCaptionMaxLength({
+    platform: input.platform,
+    contentType: input.contentType,
+    accountMaxLength: input.accountMaxLength,
+    mediaCount: input.mediaCount,
+  })
   const caption = typeRule?.captionless ? '' : input.content
 
   if (!typeRule?.captionless && caption.length > maxLen) {

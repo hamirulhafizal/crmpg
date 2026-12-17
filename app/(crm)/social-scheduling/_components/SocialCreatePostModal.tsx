@@ -12,6 +12,7 @@ import {
   collectDestinationIssues,
   countHashtags,
   defaultContentTypeForPlatform,
+  fitCaptionForDestination,
   getContentTypeRule,
   getPlatformRules,
   type ComposerIssue,
@@ -35,6 +36,25 @@ const PUBLISH_OPTIONS: { value: TryPostPublishMode; label: string; icon?: 'clock
   { value: 'queue_top', label: 'Queue top' },
   { value: 'pending_approval', label: 'Needs approval' },
 ]
+
+function channelTrimLabel(ch: TryPostSocialAccount): string {
+  const handle = (ch.username || ch.display_name || '').trim()
+  const platform = platformLabel(ch.platform)
+  return handle ? `${platform} (@${handle})` : platform
+}
+
+function mergeTrimNotes(prev: string[], added: string[]): string[] {
+  if (!added.length) return prev
+  const seen = new Set(prev)
+  const out = [...prev]
+  for (const note of added) {
+    if (!seen.has(note)) {
+      seen.add(note)
+      out.push(note)
+    }
+  }
+  return out
+}
 
 type UploadedMedia = {
   id: string
@@ -673,7 +693,16 @@ export function SocialCreatePostModal({
     for (const ch of selectedChannels) {
       const draft = drafts[ch.id] ?? emptyDraft(ch.platform, sharedContent, sharedMedia)
       const media = draft.useSharedMedia ? sharedMedia : draft.mediaItems
-      const content = draft.useSharedContent ? sharedContent : draft.content
+      const rawContent = draft.useSharedContent ? sharedContent : draft.content
+      const content = draft.useSharedContent
+        ? fitCaptionForDestination({
+            platform: ch.platform,
+            contentType: draft.contentType,
+            content: rawContent,
+            accountMaxLength: ch.max_content_length,
+            mediaCount: media.length,
+          }).content
+        : rawContent
       map[ch.id] = collectDestinationIssues({
         platform: ch.platform,
         content,
@@ -807,13 +836,55 @@ export function SocialCreatePostModal({
         updated.push(trimmed)
         changed = true
         notes.push(
-          `${platformLabel(ch.platform)}: auto-trimmed ${formatDurationShort(duration)} → ${formatDurationShort(maxSec)} (kept full video in shared)`
+          `${channelTrimLabel(ch)}: auto-trimmed ${formatDurationShort(duration)} → ${formatDurationShort(maxSec)} (kept full video in shared)`
         )
       }
 
       next[ch.id] = changed
         ? { ...draft, useSharedMedia: false, mediaItems: updated }
         : { ...draft, mediaItems: draft.useSharedMedia ? draft.mediaItems : updated }
+    }
+
+    return { drafts: next, notes }
+  }
+
+  const applyCaptionFitsToDrafts = (
+    source: Record<string, DestinationDraft>,
+    options?: { sharedContent?: string; sharedMedia?: UploadedMedia[] }
+  ): { drafts: Record<string, DestinationDraft>; notes: string[] } => {
+    const next = { ...source }
+    const notes: string[] = []
+    const sharedText = options?.sharedContent ?? sharedContent
+    const sharedMediaItems = options?.sharedMedia ?? sharedMedia
+
+    for (const ch of selectedChannels) {
+      const draft = next[ch.id] ?? emptyDraft(ch.platform, sharedText, sharedMediaItems)
+      const media = draft.useSharedMedia ? sharedMediaItems : draft.mediaItems
+      const typeRule = getContentTypeRule(ch.platform, draft.contentType)
+      if (typeRule?.captionless) continue
+
+      const raw = draft.useSharedContent ? sharedText : draft.content
+      const fit = fitCaptionForDestination({
+        platform: ch.platform,
+        contentType: draft.contentType,
+        content: raw,
+        accountMaxLength: ch.max_content_length,
+        mediaCount: media.length,
+      })
+      if (!fit.trimmed) continue
+
+      if (draft.useSharedContent) {
+        next[ch.id] = {
+          ...draft,
+          useSharedContent: false,
+          content: fit.content,
+        }
+      } else {
+        next[ch.id] = { ...draft, content: fit.content }
+      }
+      notes.push(
+        `${channelTrimLabel(ch)}: caption auto-shortened to ${fit.maxLength} characters`
+      )
     }
 
     return { drafts: next, notes }
@@ -844,9 +915,11 @@ export function SocialCreatePostModal({
     setUploadLabel('Auto-trimming videos for channel limits…')
     setError(null)
     try {
-      const { drafts: trimmedDrafts, notes } = await applyAutoTrimsToDrafts(next)
-      setDrafts(trimmedDrafts)
-      setTrimNotes(notes)
+      const { drafts: trimmedDrafts, notes: trimVideoNotes } = await applyAutoTrimsToDrafts(next)
+      const { drafts: fittedDrafts, notes: captionNotes } =
+        applyCaptionFitsToDrafts(trimmedDrafts)
+      setDrafts(fittedDrafts)
+      setTrimNotes(mergeTrimNotes([], [...trimVideoNotes, ...captionNotes]))
       setActiveAccountId(selectedChannels[0]?.id ?? null)
       setStep('customize')
       setViewMode('edit')
@@ -1021,6 +1094,26 @@ export function SocialCreatePostModal({
     if (payload.caption.trim()) {
       if (target === 'shared') {
         setSharedContent(payload.caption)
+        if (selectedIds.length) {
+          const mediaWithImport = sharedMedia.some((m) => m.publicUrl === mapped.publicUrl)
+            ? sharedMedia
+            : [...sharedMedia, mapped]
+          setDrafts((prev) => {
+            const seeded: Record<string, DestinationDraft> = { ...prev }
+            for (const id of selectedIds) {
+              const ch = connected.find((c) => c.id === id)
+              if (!ch) continue
+              seeded[id] =
+                seeded[id] ?? emptyDraft(ch.platform, payload.caption, mediaWithImport)
+            }
+            const { drafts: fitted, notes } = applyCaptionFitsToDrafts(seeded, {
+              sharedContent: payload.caption,
+              sharedMedia: mediaWithImport,
+            })
+            if (notes.length) setTrimNotes((n) => mergeTrimNotes(n, notes))
+            return fitted
+          })
+        }
       } else {
         patchDraft(target, {
           useSharedContent: false,
@@ -1140,9 +1233,18 @@ export function SocialCreatePostModal({
   ): CreatePostDestinationPayload[] => {
     return selectedChannels.map((ch) => {
       const draft = source[ch.id] ?? emptyDraft(ch.platform, sharedContent, sharedMedia)
-      const content = draft.useSharedContent ? sharedContent : draft.content
+      const rawContent = draft.useSharedContent ? sharedContent : draft.content
       const media = draft.useSharedMedia ? sharedMedia : draft.mediaItems
       const typeRule = getContentTypeRule(ch.platform, draft.contentType)
+      const content = typeRule?.captionless
+        ? ''
+        : fitCaptionForDestination({
+            platform: ch.platform,
+            contentType: draft.contentType,
+            content: rawContent,
+            accountMaxLength: ch.max_content_length,
+            mediaCount: media.length,
+          }).content
       const meta = { ...draft.meta }
       // Drop empty optional meta keys
       for (const key of Object.keys(meta)) {
@@ -1153,7 +1255,7 @@ export function SocialCreatePostModal({
       }
       return {
         socialAccountId: ch.id,
-        content: typeRule?.captionless ? '' : content,
+        content,
         contentType: draft.contentType || null,
         mediaUrls: media.map((m) => m.publicUrl),
         meta: Object.keys(meta).length ? meta : undefined,
@@ -1185,9 +1287,11 @@ export function SocialCreatePostModal({
     setUploadLabel('Auto-trimming videos for channel limits…')
     try {
       const trimmed = await applyAutoTrimsToDrafts(resolvedDrafts)
-      resolvedDrafts = trimmed.drafts
+      const captionFitted = applyCaptionFitsToDrafts(trimmed.drafts)
+      resolvedDrafts = captionFitted.drafts
       setDrafts(resolvedDrafts)
-      if (trimmed.notes.length) setTrimNotes(trimmed.notes)
+      const submitNotes = [...trimmed.notes, ...captionFitted.notes]
+      if (submitNotes.length) setTrimNotes(mergeTrimNotes([], submitNotes))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Auto-trim failed')
       setTrimming(false)
@@ -1698,8 +1802,8 @@ export function SocialCreatePostModal({
                         >
                           <p className="font-medium text-violet-50">Auto-trimmed for channel limits</p>
                           <ul className="mt-1 list-disc space-y-0.5 pl-4 text-violet-100/85">
-                            {trimNotes.slice(0, 4).map((note) => (
-                              <li key={note}>{note}</li>
+                            {trimNotes.slice(0, 4).map((note, i) => (
+                              <li key={`shared-trim-${i}`}>{note}</li>
                             ))}
                           </ul>
                           <p className="mt-1 text-[11px] text-violet-100/55">
@@ -1720,8 +1824,8 @@ export function SocialCreatePostModal({
                         >
                           <p className="font-medium text-violet-50">Auto-trimmed for channel limits</p>
                           <ul className="mt-1 list-disc space-y-0.5 pl-4 text-violet-100/85">
-                            {trimNotes.slice(0, 4).map((note) => (
-                              <li key={note}>{note}</li>
+                            {trimNotes.slice(0, 4).map((note, i) => (
+                              <li key={`customize-trim-${i}`}>{note}</li>
                             ))}
                           </ul>
                         </div>
@@ -1815,13 +1919,7 @@ export function SocialCreatePostModal({
                                                 await applyAutoTrimsToDrafts(base)
                                               setDrafts(next)
                                               if (notes.length) {
-                                                setTrimNotes((prev) => {
-                                                  const merged = [...notes]
-                                                  for (const n of prev) {
-                                                    if (!merged.includes(n)) merged.push(n)
-                                                  }
-                                                  return merged
-                                                })
+                                                setTrimNotes((prev) => mergeTrimNotes(prev, notes))
                                               }
                                             } catch (err) {
                                               setError(
