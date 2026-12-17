@@ -448,16 +448,32 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
     })
 
     if (hasWhatsApp && channelCount > 0) {
-      const { readWhatsAppMeta, sendSocialLinkWhatsAppText, SOCIAL_LINK_WA_MSG } = await import(
+      const { readWhatsAppMeta, sendSocialLinkWhatsAppText } = await import(
         '@/app/lib/social-content/link-import-whatsapp'
+      )
+      const { composeSocialLinkWhatsAppAgentText } = await import(
+        '@/app/lib/social-content/link-import-whatsapp-agent'
       )
       const wa = readWhatsAppMeta(claimed.meta)
       if (wa) {
+        const meta =
+          claimed.meta && typeof claimed.meta === 'object'
+            ? (claimed.meta as Record<string, unknown>)
+            : {}
+        const reply = await composeSocialLinkWhatsAppAgentText({
+          type: 'job_success',
+          platform: String(meta.platform || downloaded.meta.platform || 'video'),
+          title:
+            typeof meta.title === 'string'
+              ? meta.title
+              : downloaded.meta.title || null,
+          channelCount,
+        })
         await sendSocialLinkWhatsAppText(
           claimed.user_id,
           wa.session_name,
           wa.chat_id,
-          SOCIAL_LINK_WA_MSG.success(channelCount)
+          reply
         ).catch(() => {})
       }
     }
@@ -474,16 +490,24 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       lease_expires_at: null,
     }).catch(() => {})
 
-    const { readWhatsAppMeta, sendSocialLinkWhatsAppText, SOCIAL_LINK_WA_MSG } = await import(
+    const { readWhatsAppMeta, sendSocialLinkWhatsAppText } = await import(
       '@/app/lib/social-content/link-import-whatsapp'
+    )
+    const { composeSocialLinkWhatsAppAgentText } = await import(
+      '@/app/lib/social-content/link-import-whatsapp-agent'
     )
     const wa = readWhatsAppMeta(claimed.meta)
     if (wa) {
+      const reply = await composeSocialLinkWhatsAppAgentText({
+        type: 'job_failed',
+        error: message,
+        url: claimed.source_url,
+      })
       await sendSocialLinkWhatsAppText(
         claimed.user_id,
         wa.session_name,
         wa.chat_id,
-        SOCIAL_LINK_WA_MSG.failed(message)
+        reply
       ).catch(() => {})
     }
   }

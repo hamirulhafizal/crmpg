@@ -69,6 +69,9 @@ Set these for **production** (`https://www.emas-pg.com`):
 | Variable | Purpose |
 | --- | --- |
 | `WAHA_SOCIAL_LINK_WEBHOOK_SECRET` | Shared with WAHA `hmac.key` and/or `X-CRM-Waha-Webhook` header |
+| `OPENAI_SECRET_KEY` (or `OPENAI_API_KEY`) | WhatsApp assistant replies (`link-import-whatsapp-agent.ts`) |
+| `OPENAI_MODEL_WHATSAPP_AGENT` | Optional model override (default `gpt-4o-mini`) |
+| `SOCIAL_LINK_WHATSAPP_AGENT` | Set `0` to disable AI and use template BM only |
 | `CRON_SECRET` | Already used for `social-link-import` cron reclaim |
 
 ---

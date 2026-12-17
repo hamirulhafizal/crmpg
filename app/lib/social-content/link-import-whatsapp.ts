@@ -1,3 +1,7 @@
+import {
+  composeSocialLinkWhatsAppAgentText,
+  detectSocialLinkPlatform,
+} from '@/app/lib/social-content/link-import-whatsapp-agent'
 import { isLikelySocialVideoUrl } from '@/app/lib/social-content/link-platform-detect'
 import {
   isSocialLinkWhatsAppUser,
@@ -199,12 +203,11 @@ export async function handleWahaSocialLinkWebhook(
 
   if (!url) {
     if (text) {
-      await sendSocialLinkWhatsAppText(
-        userId,
-        sessionName,
-        chatId,
-        SOCIAL_LINK_WA_MSG.help
-      ).catch(() => {})
+      const reply = await composeSocialLinkWhatsAppAgentText({
+        type: 'user_message',
+        text,
+      })
+      await sendSocialLinkWhatsAppText(userId, sessionName, chatId, reply).catch(() => {})
     }
     return null
   }
@@ -223,16 +226,21 @@ export async function handleWahaSocialLinkWebhook(
     })
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'Gagal mula import.'
-    await sendSocialLinkWhatsAppText(userId, sessionName, chatId, SOCIAL_LINK_WA_MSG.failed(msg))
+    const reply = await composeSocialLinkWhatsAppAgentText({
+      type: 'job_failed',
+      error: msg,
+      url,
+    })
+    await sendSocialLinkWhatsAppText(userId, sessionName, chatId, reply)
     return null
   }
 
-  await sendSocialLinkWhatsAppText(
-    userId,
-    sessionName,
-    chatId,
-    SOCIAL_LINK_WA_MSG.queued
-  ).catch(() => {})
+  const ack = await composeSocialLinkWhatsAppAgentText({
+    type: 'link_accepted',
+    url,
+    platform: detectSocialLinkPlatform(url),
+  })
+  await sendSocialLinkWhatsAppText(userId, sessionName, chatId, ack).catch(() => {})
 
   return { jobId: job.id }
 }

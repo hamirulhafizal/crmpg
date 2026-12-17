@@ -707,9 +707,10 @@ export default function WahaIntegrationPage() {
                   Social post — import via WhatsApp
                 </h2>
                 <p className="mt-1 max-w-xl text-sm text-slate-600">
-                  Hantar pautan video (1:1) → import + terbit BM. CRM guna{' '}
-                  <span className="font-medium">webhook HTTPS</span>; WAHA WebSocket hanya untuk
-                  debug server.
+                  Chat 1:1 dengan nombor anda — hantar pautan video → import + terbit BM. Pembantu{' '}
+                  <span className="font-medium">OpenAI</span> balas dalam BM (soalan & status).
+                  CRM guna <span className="font-medium">webhook HTTPS</span>; WAHA WebSocket hanya
+                  untuk debug server.
                 </p>
               </div>
               {loadingLinkWebhook ? (

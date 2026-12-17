@@ -97,9 +97,18 @@ function describeWebhookState(input: {
       message: 'WAHA is not sending message events to CRM yet. Tap Register webhook.',
     }
   }
-  const urlOk =
-    input.registeredUrl === input.expectedUrl ||
-    input.registeredUrl.includes('/api/webhooks/waha/social-link')
+  let urlOk = false
+  if (input.registeredUrl && input.expectedUrl) {
+    try {
+      const r = new URL(input.registeredUrl)
+      const e = new URL(input.expectedUrl)
+      urlOk = r.pathname === e.pathname && r.hostname === e.hostname
+    } catch {
+      urlOk = input.registeredUrl === input.expectedUrl
+    }
+  } else if (input.registeredUrl) {
+    urlOk = input.registeredUrl.includes('/api/webhooks/waha/social-link')
+  }
   const eventsOk = input.events.length === 0 || input.events.includes('message')
   if (urlOk && eventsOk) {
     return {
@@ -145,8 +154,14 @@ export async function loadSocialLinkWebhookStatus(userId: string): Promise<Socia
           config?: { webhooks?: Array<{ url?: string; events?: string[] }> }
         }>(`/api/sessions/${encodeURIComponent(s.name)}`, {}, { userId })
         const hooks = detail?.config?.webhooks ?? []
+        const socialHooks = hooks.filter(
+          (h) => h.url && h.url.includes('/api/webhooks/waha/social-link')
+        )
         const match =
-          hooks.find((h) => h.url && h.url.includes('/api/webhooks/waha/social-link')) ??
+          (expectedUrl
+            ? socialHooks.find((h) => h.url === expectedUrl)
+            : undefined) ??
+          socialHooks[0] ??
           hooks[0]
         if (match?.url) registeredUrl = match.url
         if (Array.isArray(match?.events)) events = match.events
