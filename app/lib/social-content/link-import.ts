@@ -11,6 +11,10 @@ import { createRequire } from 'node:module'
 import { DEALER_FOOTER } from '@/app/lib/social-content/categories'
 import { normalizeVideoForStorage } from '@/app/lib/social-content/chrome-safe-video'
 import {
+  captionPrefsToSystemAddon,
+  loadSocialLinkCaptionPrefs,
+} from '@/app/lib/social-content/social-link-agent-prefs'
+import {
   detectSocialLinkPlatform,
   type SocialLinkPlatform,
 } from '@/app/lib/social-content/link-platform-detect'
@@ -561,12 +565,17 @@ function buildTemplateRepostCaption(input: {
 export async function generateRepostCaption(input: {
   meta: SocialLinkMeta
   cta: DealerCta
+  userId?: string
 }): Promise<{ caption: string; source: 'hybrid' | 'template' }> {
   const template = buildTemplateRepostCaption(input)
   const credit =
     sanitizeCreditHandle(input.meta.authorUsername) ||
     sanitizeCreditHandle(input.meta.authorName) ||
     'pemilik_asal'
+
+  const captionAddon = input.userId
+    ? captionPrefsToSystemAddon(await loadSocialLinkCaptionPrefs(input.userId))
+    : ''
 
   const openai = createOpenAIClient()
   if (!openai) return { caption: template, source: 'template' }
@@ -581,6 +590,7 @@ export async function generateRepostCaption(input: {
           role: 'system',
           content: `Anda copywriter sosial media Bahasa Melayu (100% BM, tiada English kecuali nama produk/handle).
 Tulis caption pendek-sederhana untuk Instagram/TikTok/Facebook/YouTube Shorts berdasarkan konteks video yang di-repost.
+${captionAddon ? `\nPreferensi dealer:\n${captionAddon}\n` : ''}
 
 WAJIB struktur:
 1) Hook negatif (sakit/keraguan audience) berkaitan tema video

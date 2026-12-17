@@ -207,15 +207,75 @@ export function createTryPostClient(options: TryPostClientOptions) {
       })
     },
 
-    getWorkspaceAnalytics(params?: { range?: string }) {
+    getWorkspaceAnalytics(params?: {
+      range?: string
+      start?: string
+      end?: string
+      channels?: string[]
+    }) {
+      const q = new URLSearchParams()
       const range = params?.range ?? '30d'
-      return request(`/analytics?range=${encodeURIComponent(range)}`)
+      q.set('range', range)
+      if (params?.start) q.set('start', params.start)
+      if (params?.end) q.set('end', params.end)
+      if (params?.channels?.length) {
+        for (const id of params.channels) q.append('channels[]', id)
+      }
+      return request(`/analytics?${q.toString()}`)
     },
 
-    getChannelInsights(accountId: string, params?: { range?: string }) {
+    getChannelInsights(
+      accountId: string,
+      params?: { range?: string; start?: string; end?: string }
+    ) {
+      const q = new URLSearchParams()
       const range = params?.range ?? '30d'
+      q.set('range', range)
+      if (params?.start) q.set('start', params.start)
+      if (params?.end) q.set('end', params.end)
       return request(
-        `/channels/${encodeURIComponent(accountId)}/insights?range=${encodeURIComponent(range)}`
+        `/channels/${encodeURIComponent(accountId)}/insights?${q.toString()}`
+      )
+    },
+
+    getPostingSchedule(accountId: string) {
+      return request<{
+        timezone?: string
+        posting_goal?: number | null
+        posting_schedule?: Array<{
+          day: number
+          enabled: boolean
+          times: string[]
+        }> | null
+      }>(`/social-accounts/${encodeURIComponent(accountId)}/posting-schedule`)
+    },
+
+    updatePostingSchedule(
+      accountId: string,
+      body: {
+        timezone: string
+        posting_goal?: number | null
+        posting_schedule?:
+          | Array<{ day: number; enabled: boolean; times: string[] }>
+          | null
+      }
+    ) {
+      return request(`/social-accounts/${encodeURIComponent(accountId)}/posting-schedule`, {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      })
+    },
+
+    generatePostingSchedule(
+      accountId: string,
+      body: { mode: 'goal' | 'recommended'; goal?: number | null }
+    ) {
+      return request(
+        `/social-accounts/${encodeURIComponent(accountId)}/posting-schedule/generate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }
       )
     },
   }

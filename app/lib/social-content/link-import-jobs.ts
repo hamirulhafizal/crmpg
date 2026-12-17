@@ -365,6 +365,7 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
     const { caption, source: captionSource } = await generateRepostCaption({
       meta: downloaded.meta,
       cta,
+      userId: claimed.user_id,
     })
 
     const upLabel = hasWhatsApp ? 'Memuat naik ke pustaka media…' : 'Uploading to media library…'

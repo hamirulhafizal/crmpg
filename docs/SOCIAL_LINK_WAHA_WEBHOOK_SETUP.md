@@ -309,6 +309,7 @@ await wahaFetchWithConfig(cfg, '/api/sendText', {
 | 2 | **WAHA only** (`provider_type !== wasender`). |
 | 3 | **Auto publish** — after import, `publishMode: now` to **all connected** TryPost channels (WhatsApp-triggered jobs only). Web paste-link UI still library-only. Same **caption limits** and **per-channel video trim** as Social Scheduling (Create Post → Customize). |
 | 4 | **BM** status messages on WhatsApp. |
+| 4b | **AI assistant** (no link in message): post counts, reach/views (TryPost analytics), posting schedule read/suggest, caption style prefs — **writes** (jadual TryPost / prefs kapsyen) hanya selepas balas **YA**; **BATAL** batalkan. Disimpan dalam `profiles.metadata.social_link_agent`. |
 | 5 | **1:1** — ignore `@g.us` groups. |
 | 6 | **Bare URL** in message body. |
 | 7 | **Developer gate** — `hamirulhafizal.pg@gmail.com` only (`SOCIAL_LINK_WHATSAPP_DEV_EMAIL`). |

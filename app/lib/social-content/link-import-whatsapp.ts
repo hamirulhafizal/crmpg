@@ -288,10 +288,10 @@ export async function handleWahaSocialLinkWebhook(
 
   if (!url) {
     if (text) {
-      const reply = await composeSocialLinkWhatsAppAgentText({
-        type: 'user_message',
-        text,
-      })
+      const { handleSocialLinkWhatsAppAgentTurn } = await import(
+        '@/app/lib/social-content/social-link-agent-turn'
+      )
+      const reply = await handleSocialLinkWhatsAppAgentTurn(userId, text)
       await sendSocialLinkWhatsAppText(userId, sessionName, replyChatId, reply).catch(() => {})
     }
     return null
