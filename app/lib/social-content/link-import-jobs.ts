@@ -193,6 +193,7 @@ async function updateJob(
 export async function enqueueLinkImportJob(opts: {
   userId: string
   url: string
+  meta?: Record<string, unknown>
 }): Promise<LinkImportJobPublic> {
   const sourceUrl = normalizeSocialUrl(opts.url)
   const platform = detectSocialPlatform(sourceUrl)
@@ -229,7 +230,7 @@ export async function enqueueLinkImportJob(opts: {
       status: 'queued',
       progress_label: 'Queued — will keep running if you close the app',
       progress_pct: 0,
-      meta: {},
+      meta: opts.meta && typeof opts.meta === 'object' ? opts.meta : {},
     })
     .select('*')
     .single()
@@ -300,13 +301,36 @@ async function heartbeat(jobId: string, owner: string, label: string, pct: numbe
 /**
  * Process one job end-to-end. Safe to call from `after()` or cron reclaim.
  */
+async function notifyWhatsAppProgress(
+  row: LinkImportJobRow,
+  label: string
+): Promise<void> {
+  const { readWhatsAppMeta, sendSocialLinkWhatsAppText, SOCIAL_LINK_WA_MSG } = await import(
+    '@/app/lib/social-content/link-import-whatsapp'
+  )
+  const wa = readWhatsAppMeta(row.meta)
+  if (!wa) return
+  await sendSocialLinkWhatsAppText(
+    row.user_id,
+    wa.session_name,
+    wa.chat_id,
+    SOCIAL_LINK_WA_MSG.progress(label)
+  ).catch(() => {})
+}
+
 export async function processLinkImportJob(jobId: string): Promise<void> {
   const owner = `worker-${randomUUID().slice(0, 8)}`
   const claimed = await claimJob(jobId, owner)
   if (!claimed) return
 
+  const hasWhatsApp = Boolean(
+    (await import('@/app/lib/social-content/link-import-whatsapp')).readWhatsAppMeta(claimed.meta)
+  )
+
   try {
-    await heartbeat(jobId, owner, 'Downloading video…', 15)
+    const dlLabel = hasWhatsApp ? 'Memuat turun video…' : 'Downloading video…'
+    await heartbeat(jobId, owner, dlLabel, 15)
+    if (hasWhatsApp) await notifyWhatsAppProgress(claimed, dlLabel)
 
     const settings = await loadMediaR2Settings()
     if (!isMediaR2Configured(settings)) {
@@ -319,7 +343,9 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       throw new Error(`Video exceeds ${settings.sizeLimitsMb.video} MB limit.`)
     }
 
-    await heartbeat(jobId, owner, 'Generating BM caption…', 55)
+    const capLabel = hasWhatsApp ? 'Menjana kapsyen BM…' : 'Generating BM caption…'
+    await heartbeat(jobId, owner, capLabel, 55)
+    if (hasWhatsApp) await notifyWhatsAppProgress(claimed, capLabel)
 
     const admin = createServiceRoleClient()
     const { data: profile } = await admin
@@ -337,7 +363,9 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       cta,
     })
 
-    await heartbeat(jobId, owner, 'Uploading to media library…', 75)
+    const upLabel = hasWhatsApp ? 'Memuat naik ke pustaka media…' : 'Uploading to media library…'
+    await heartbeat(jobId, owner, upLabel, 75)
+    if (hasWhatsApp) await notifyWhatsAppProgress(claimed, upLabel)
 
     const originalFilename = downloaded.filename || 'social-import.mp4'
     const title =
@@ -378,24 +406,61 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       throw new Error(assetError?.message || 'Failed to save media asset')
     }
 
+    let channelCount = 0
+    if (hasWhatsApp) {
+      const { publishLinkImportToAllChannels } = await import(
+        '@/app/lib/social-content/link-import-publish'
+      )
+      const pubLabel = 'Menerbitkan ke channel sosial…'
+      await heartbeat(jobId, owner, pubLabel, 88)
+      await notifyWhatsAppProgress(claimed, pubLabel)
+      const pub = await publishLinkImportToAllChannels(claimed.user_id, {
+        caption,
+        mediaUrl: uploaded.publicUrl,
+      })
+      channelCount = pub.channelCount
+    }
+
+    const baseMeta =
+      claimed.meta && typeof claimed.meta === 'object' ? { ...claimed.meta } : {}
+
     await updateJob(jobId, {
       status: 'completed',
-      progress_label: 'Ready',
+      progress_label: hasWhatsApp ? 'Siap' : 'Ready',
       progress_pct: 100,
       asset_id: asset.id,
       caption,
       caption_source: captionSource,
       meta: {
+        ...baseMeta,
         platform: downloaded.meta.platform,
         title: downloaded.meta.title,
         authorUsername: downloaded.meta.authorUsername,
         cta,
+        ...(hasWhatsApp
+          ? { trypost_published_at: now, trypost_channel_count: channelCount }
+          : {}),
       },
       completed_at: now,
       lease_owner: null,
       lease_expires_at: null,
       platform: downloaded.meta.platform,
     })
+
+    if (hasWhatsApp && channelCount > 0) {
+      const { readWhatsAppMeta, sendSocialLinkWhatsAppText, SOCIAL_LINK_WA_MSG } = await import(
+        '@/app/lib/social-content/link-import-whatsapp'
+      )
+      const wa = readWhatsAppMeta(claimed.meta)
+      if (wa) {
+        await sendSocialLinkWhatsAppText(
+          claimed.user_id,
+          wa.session_name,
+          wa.chat_id,
+          SOCIAL_LINK_WA_MSG.success(channelCount)
+        ).catch(() => {})
+      }
+    }
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : 'Import failed'
     console.error('[link-import-job] failed', jobId, e)
@@ -408,6 +473,19 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       lease_owner: null,
       lease_expires_at: null,
     }).catch(() => {})
+
+    const { readWhatsAppMeta, sendSocialLinkWhatsAppText, SOCIAL_LINK_WA_MSG } = await import(
+      '@/app/lib/social-content/link-import-whatsapp'
+    )
+    const wa = readWhatsAppMeta(claimed.meta)
+    if (wa) {
+      await sendSocialLinkWhatsAppText(
+        claimed.user_id,
+        wa.session_name,
+        wa.chat_id,
+        SOCIAL_LINK_WA_MSG.failed(message)
+      ).catch(() => {})
+    }
   }
 }
 

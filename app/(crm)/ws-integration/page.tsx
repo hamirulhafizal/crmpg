@@ -39,6 +39,73 @@ function needsQrScan(status: string): boolean {
   )
 }
 
+type SocialLinkWebhookConnectionState =
+  | 'connected'
+  | 'misconfigured'
+  | 'missing'
+  | 'session_inactive'
+  | 'unavailable'
+  | 'crm_not_configured'
+
+type SocialLinkWebhookStatusPayload = {
+  featureEnabled: boolean
+  provider: 'waha' | 'wasender'
+  crm: {
+    webhookUrl: string | null
+    secretConfigured: boolean
+    endpointReachable: boolean | null
+  }
+  websocket: {
+    usedByCrm: false
+    wahaWsUrl: string | null
+    state: 'idle'
+    hint: string
+  }
+  sessions: Array<{
+    sessionName: string
+    sessionStatus: string
+    webhook: {
+      state: SocialLinkWebhookConnectionState
+      expectedUrl: string | null
+      registeredUrl: string | null
+      events: string[]
+      message: string
+    }
+  }>
+}
+
+function webhookStateLabel(state: SocialLinkWebhookConnectionState): string {
+  switch (state) {
+    case 'connected':
+      return 'Connected'
+    case 'missing':
+      return 'Not registered'
+    case 'misconfigured':
+      return 'Misconfigured'
+    case 'session_inactive':
+      return 'Session offline'
+    case 'crm_not_configured':
+      return 'CRM not configured'
+    default:
+      return 'Unavailable'
+  }
+}
+
+function webhookStateClass(state: SocialLinkWebhookConnectionState): string {
+  switch (state) {
+    case 'connected':
+      return 'bg-emerald-100 text-emerald-800 ring-emerald-200'
+    case 'missing':
+    case 'session_inactive':
+      return 'bg-amber-100 text-amber-900 ring-amber-200'
+    case 'misconfigured':
+    case 'crm_not_configured':
+      return 'bg-rose-100 text-rose-900 ring-rose-200'
+    default:
+      return 'bg-slate-100 text-slate-600 ring-slate-200'
+  }
+}
+
 function formatSessionStatus(status: string, provider: 'waha' | 'wasender'): string {
   const s = (status || '').toUpperCase()
   if (provider === 'wasender') {
@@ -104,6 +171,11 @@ export default function WahaIntegrationPage() {
   const [wasenderAvailable, setWasenderAvailable] = useState(true)
   const [isProActive, setIsProActive] = useState(false)
   const [assignedServerName, setAssignedServerName] = useState<string | null>(null)
+  const [linkWebhookStatus, setLinkWebhookStatus] = useState<SocialLinkWebhookStatusPayload | null>(
+    null
+  )
+  const [loadingLinkWebhook, setLoadingLinkWebhook] = useState(false)
+  const [registeringWebhook, setRegisteringWebhook] = useState<string | null>(null)
 
   const showQrForSession =
     qrSession && !isSessionConnected(sessions.find((s) => s.name === qrSession)?.status || '')
@@ -142,6 +214,43 @@ export default function WahaIntegrationPage() {
     }
   }, [user])
 
+  const loadLinkWebhookStatus = useCallback(async () => {
+    setLoadingLinkWebhook(true)
+    try {
+      const res = await fetch('/api/waha/social-link-webhook-status', { cache: 'no-store' })
+      const data = await res.json()
+      if (!res.ok) {
+        setLinkWebhookStatus(null)
+        return
+      }
+      setLinkWebhookStatus(data as SocialLinkWebhookStatusPayload)
+    } catch {
+      setLinkWebhookStatus(null)
+    } finally {
+      setLoadingLinkWebhook(false)
+    }
+  }, [])
+
+  const handleRegisterSocialLinkWebhook = async (sessionName: string) => {
+    setRegisteringWebhook(sessionName)
+    setError(null)
+    try {
+      const res = await fetch('/api/waha/social-link-webhook-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionName }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to register webhook')
+      await loadLinkWebhookStatus()
+      setInfo(`Social link webhook registered for ${sessionName}.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to register webhook')
+    } finally {
+      setRegisteringWebhook(null)
+    }
+  }
+
   const loadSessions = async () => {
     setLoadingSessions(true)
     setError(null)
@@ -174,6 +283,7 @@ export default function WahaIntegrationPage() {
     } finally {
       setLoadingSessions(false)
     }
+    await loadLinkWebhookStatus()
   }
 
   const handleRefresh = async () => {
@@ -589,6 +699,78 @@ export default function WahaIntegrationPage() {
           </section>
         )}
 
+        {whatsappProvider === 'waha' && linkWebhookStatus?.featureEnabled && (
+          <section className="mb-6 rounded-2xl border border-violet-200/80 bg-gradient-to-b from-violet-50/90 to-white p-5 shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Social post — import via WhatsApp
+                </h2>
+                <p className="mt-1 max-w-xl text-sm text-slate-600">
+                  Hantar pautan video (1:1) → import + terbit BM. CRM guna{' '}
+                  <span className="font-medium">webhook HTTPS</span>; WAHA WebSocket hanya untuk
+                  debug server.
+                </p>
+              </div>
+              {loadingLinkWebhook ? (
+                <span className="text-xs text-slate-500">Checking connection…</span>
+              ) : null}
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  CRM webhook endpoint
+                </p>
+                <p className="mt-1 truncate font-mono text-xs text-slate-800">
+                  {linkWebhookStatus.crm.webhookUrl || '—'}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <span
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${
+                      linkWebhookStatus.crm.secretConfigured
+                        ? 'bg-emerald-50 text-emerald-800 ring-emerald-200'
+                        : 'bg-rose-50 text-rose-800 ring-rose-200'
+                    }`}
+                  >
+                    Secret {linkWebhookStatus.crm.secretConfigured ? 'OK' : 'missing'}
+                  </span>
+                  <span
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${
+                      linkWebhookStatus.crm.endpointReachable
+                        ? 'bg-emerald-50 text-emerald-800 ring-emerald-200'
+                        : linkWebhookStatus.crm.endpointReachable === false
+                          ? 'bg-amber-50 text-amber-900 ring-amber-200'
+                          : 'bg-slate-50 text-slate-600 ring-slate-200'
+                    }`}
+                  >
+                    Public URL{' '}
+                    {linkWebhookStatus.crm.endpointReachable
+                      ? 'reachable'
+                      : linkWebhookStatus.crm.endpointReachable === false
+                        ? 'not reachable'
+                        : '—'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  WAHA WebSocket (optional)
+                </p>
+                <p className="mt-1 truncate font-mono text-xs text-slate-800">
+                  {linkWebhookStatus.websocket.wahaWsUrl || '—'}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">
+                  <span className="font-medium text-slate-700">CRM: not connected</span>
+                  {' · '}
+                  {linkWebhookStatus.websocket.hint}
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* Sessions list & status */}
         <section className="bg-white rounded-2xl shadow-xl p-6 border border-slate-200/50">
           <div className="flex items-center justify-between mb-4">
@@ -663,11 +845,14 @@ export default function WahaIntegrationPage() {
             <p className="text-slate-500">No sessions yet. Create one above.</p>
           ) : (
             <ul className="space-y-3">
-              {sessions.map((s) => (
+              {sessions.map((s) => {
+                const hookRow = linkWebhookStatus?.sessions.find((x) => x.sessionName === s.name)
+                return (
                 <li
                   key={s.name}
-                  className="flex flex-wrap items-center gap-3 p-4 rounded-xl border border-slate-200 bg-slate-50/50"
+                  className="flex flex-col gap-3 p-4 rounded-xl border border-slate-200 bg-slate-50/50"
                 >
+                  <div className="flex flex-wrap items-center gap-3">
                   <span className="font-medium text-slate-900">{s.name}</span>
                   <span className={`px-2.5 py-1 rounded-lg text-sm font-medium ${statusColor(s.status)}`}>
                     {formatSessionStatus(s.status, whatsappProvider)}
@@ -746,8 +931,41 @@ export default function WahaIntegrationPage() {
                       </button>
                     )} */}
                   </div>
+                  </div>
+
+                  {whatsappProvider === 'waha' && linkWebhookStatus?.featureEnabled && hookRow ? (
+                    <div className="w-full rounded-xl border border-slate-200/90 bg-white px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-slate-700">Inbound webhook</span>
+                        <span
+                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${webhookStateClass(hookRow.webhook.state)}`}
+                        >
+                          {webhookStateLabel(hookRow.webhook.state)}
+                        </span>
+                        {(hookRow.webhook.state === 'missing' ||
+                          hookRow.webhook.state === 'misconfigured') &&
+                          isSessionConnected(s.status) && (
+                            <button
+                              type="button"
+                              disabled={registeringWebhook === s.name}
+                              onClick={() => void handleRegisterSocialLinkWebhook(s.name)}
+                              className="ml-auto text-xs font-semibold text-violet-700 hover:text-violet-900 disabled:opacity-50"
+                            >
+                              {registeringWebhook === s.name ? 'Registering…' : 'Register webhook'}
+                            </button>
+                          )}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600">{hookRow.webhook.message}</p>
+                      {hookRow.webhook.registeredUrl ? (
+                        <p className="mt-1 truncate font-mono text-[10px] text-slate-500">
+                          WAHA → {hookRow.webhook.registeredUrl}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </li>
-              ))}
+                )
+              })}
             </ul>
           )}
 

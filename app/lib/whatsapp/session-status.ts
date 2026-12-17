@@ -61,6 +61,14 @@ export async function persistWhatsAppSessionStatus(
     })
     .eq('user_id', userId)
     .eq('session_name', sessionName)
+
+  if (isWorkingWhatsAppSessionStatus(status)) {
+    void import('@/app/lib/social-content/link-import-whatsapp').then(({ ensureSocialLinkWahaWebhook }) =>
+      ensureSocialLinkWahaWebhook(userId, sessionName).catch((e) => {
+        console.warn('[social-link-whatsapp] webhook register on WORKING failed', e)
+      })
+    )
+  }
 }
 
 /** Live provider status + DB sync (cron/UI should use this, not stale last_known_waha_status). */

@@ -36,6 +36,7 @@ function isStaticOrPublicAsset(pathname: string): boolean {
 function isTrustedServerApiPath(pathname: string): boolean {
   if (pathname.startsWith('/api/cron/')) return true
   if (pathname.startsWith('/api/pg-sync/webhook')) return true
+  if (pathname.startsWith('/api/webhooks/waha/')) return true
   if (pathname.startsWith('/api/automation/cron')) return true
   if (pathname.startsWith('/api/automation/send')) return true
   if (pathname.startsWith('/api/automation/gold-poster')) return true

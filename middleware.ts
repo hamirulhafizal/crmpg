@@ -11,6 +11,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/automation/send') ||
     pathname.startsWith('/api/cron/') ||
     pathname.startsWith('/api/pg-sync/webhook') ||
+    pathname.startsWith('/api/webhooks/waha/') ||
     pathname.startsWith('/api/admin/campaign-workflow-defaults') ||
     pathname === '/api/social-scheduling/media/upload' ||
     pathname === '/api/admin/media'

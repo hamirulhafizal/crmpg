@@ -1,0 +1,238 @@
+import { isLikelySocialVideoUrl } from '@/app/lib/social-content/link-platform-detect'
+import {
+  isSocialLinkWhatsAppUser,
+  resolveSocialLinkWhatsAppDevUserId,
+  socialLinkWhatsAppWebhookSecret,
+  socialLinkWhatsAppWebhookUrl,
+} from '@/app/lib/social-content/link-import-whatsapp-config'
+import { normalizeSocialUrl } from '@/app/lib/social-content/link-import'
+import { createServiceRoleClient } from '@/app/lib/supabase/service-role'
+import { getWahaConfig, wahaFetch, wahaFetchWithConfig } from '@/app/lib/waha'
+
+export type SocialLinkWhatsAppMeta = {
+  chat_id: string
+  session_name: string
+}
+
+const URL_IN_TEXT =
+  /https?:\/\/[^\s<>"']+|(?:youtube\.com|youtu\.be|instagram\.com|tiktok\.com|facebook\.com|fb\.watch)[^\s<>"']*/gi
+
+export function verifySocialLinkWahaWebhook(request: Request): boolean {
+  const secret = socialLinkWhatsAppWebhookSecret()
+  if (!secret) return false
+  const header = request.headers.get('x-crm-waha-webhook')?.trim()
+  return header === secret
+}
+
+export function extractBareUrlFromMessageText(text: string): string | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const matches = trimmed.match(URL_IN_TEXT)
+  if (!matches?.length) {
+    if (/^[^\s]+\.[^\s]+/.test(trimmed) && !trimmed.includes(' ')) {
+      try {
+        const normalized = normalizeSocialUrl(trimmed)
+        if (isLikelySocialVideoUrl(normalized)) return normalized
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+  for (const raw of matches) {
+    try {
+      const normalized = normalizeSocialUrl(raw)
+      if (isLikelySocialVideoUrl(normalized)) return normalized
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+function isGroupChatId(chatId: string): boolean {
+  return chatId.includes('@g.us') || chatId.includes('@newsletter')
+}
+
+type WahaInboundEnvelope = {
+  event?: string
+  session?: string
+  metadata?: Record<string, unknown>
+  payload?: {
+    from?: string
+    fromMe?: boolean
+    body?: string
+    caption?: string
+    chatId?: string
+    id?: { remote?: string }
+    _data?: { notifyName?: string }
+  }
+}
+
+export function parseWahaInboundBody(raw: unknown): WahaInboundEnvelope | null {
+  if (!raw || typeof raw !== 'object') return null
+  return raw as WahaInboundEnvelope
+}
+
+export async function resolveUserIdForWahaSession(sessionName: string): Promise<string | null> {
+  const devId = await resolveSocialLinkWhatsAppDevUserId()
+  if (!devId) return null
+
+  const admin = createServiceRoleClient()
+  const { data } = await admin
+    .from('waha_user_sessions')
+    .select('user_id, provider_type')
+    .eq('session_name', sessionName)
+    .eq('user_id', devId)
+    .maybeSingle()
+
+  if (!data || data.provider_type === 'wasender') return null
+  return data.user_id
+}
+
+export async function ensureSocialLinkWahaWebhook(userId: string, sessionName: string): Promise<void> {
+  if (!(await isSocialLinkWhatsAppUser(userId))) return
+
+  const webhookUrl = socialLinkWhatsAppWebhookUrl()
+  const secret = socialLinkWhatsAppWebhookSecret()
+  if (!webhookUrl || !secret) {
+    console.warn('[social-link-whatsapp] webhook URL or WAHA_SOCIAL_LINK_WEBHOOK_SECRET not set')
+    return
+  }
+
+  await wahaFetch(
+    `/api/sessions/${encodeURIComponent(sessionName)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        name: sessionName,
+        config: {
+          metadata: {
+            'crmpg.user_id': userId,
+            'crmpg.feature': 'social-link-import',
+          },
+          webhooks: [
+            {
+              url: webhookUrl,
+              events: ['message'],
+              hmac: { key: secret },
+              customHeaders: [{ name: 'X-CRM-Waha-Webhook', value: secret }],
+              retries: { policy: 'linear', delaySeconds: 2, attempts: 8 },
+            },
+          ],
+        },
+      }),
+    },
+    { userId }
+  )
+}
+
+export async function sendSocialLinkWhatsAppText(
+  userId: string,
+  sessionName: string,
+  chatId: string,
+  text: string
+): Promise<void> {
+  const cfg = await getWahaConfig({ userId })
+  const body = text.trim().slice(0, 4000)
+  if (!body) return
+  await wahaFetchWithConfig(cfg, '/api/sendText', {
+    method: 'POST',
+    body: JSON.stringify({
+      session: sessionName,
+      chatId,
+      text: body,
+    }),
+  })
+}
+
+export const SOCIAL_LINK_WA_MSG = {
+  queued: 'Link diterima. Sedang memproses di latar belakang…',
+  help: 'Hantar pautan video sahaja (YouTube, Instagram, TikTok atau Facebook).',
+  noSession: 'Sambungan WhatsApp belum aktif. Buka CRM → WhatsApp Server dan log masuk semula.',
+  notEnabled: 'Ciri import link melalui WhatsApp belum diaktifkan untuk akaun ini.',
+  busy: 'Import lain masih berjalan. Tunggu sebentar, kemudian hantar link sekali lagi.',
+  progress: (label: string) => `⏳ ${label}`,
+  success: (n: number) =>
+    `✅ Siap! Video dan kapsyen telah diterbitkan ke ${n} channel.`,
+  failed: (reason: string) => `❌ Import gagal: ${reason.slice(0, 320)}`,
+} as const
+
+export function readWhatsAppMeta(meta: Record<string, unknown> | null | undefined): SocialLinkWhatsAppMeta | null {
+  const wa = meta?.whatsapp
+  if (!wa || typeof wa !== 'object') return null
+  const chat_id = String((wa as SocialLinkWhatsAppMeta).chat_id || '').trim()
+  const session_name = String((wa as SocialLinkWhatsAppMeta).session_name || '').trim()
+  if (!chat_id || !session_name) return null
+  return { chat_id, session_name }
+}
+
+export async function handleWahaSocialLinkWebhook(
+  envelope: WahaInboundEnvelope
+): Promise<{ jobId: string } | null> {
+  if (envelope.event !== 'message') return null
+
+  const payload = envelope.payload
+  if (!payload || payload.fromMe === true) return null
+
+  const sessionName = String(envelope.session || '').trim()
+  if (!sessionName) return null
+
+  const chatId = String(payload.chatId || payload.from || '').trim()
+  if (!chatId || isGroupChatId(chatId)) return null
+
+  const userId =
+    (typeof envelope.metadata?.['crmpg.user_id'] === 'string'
+      ? envelope.metadata['crmpg.user_id']
+      : null) || (await resolveUserIdForWahaSession(sessionName))
+
+  if (!userId || !(await isSocialLinkWhatsAppUser(userId))) {
+    return null
+  }
+
+  void ensureSocialLinkWahaWebhook(userId, sessionName).catch((e) => {
+    console.warn('[social-link-whatsapp] ensure webhook failed', e)
+  })
+
+  const text = String(payload.body || payload.caption || '').trim()
+  const url = extractBareUrlFromMessageText(text)
+
+  if (!url) {
+    if (text) {
+      await sendSocialLinkWhatsAppText(
+        userId,
+        sessionName,
+        chatId,
+        SOCIAL_LINK_WA_MSG.help
+      ).catch(() => {})
+    }
+    return null
+  }
+
+  const { enqueueLinkImportJob } = await import('@/app/lib/social-content/link-import-jobs')
+
+  let job
+  try {
+    job = await enqueueLinkImportJob({
+      userId,
+      url,
+      meta: {
+        whatsapp: { chat_id: chatId, session_name: sessionName },
+        source: 'waha',
+      },
+    })
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : 'Gagal mula import.'
+    await sendSocialLinkWhatsAppText(userId, sessionName, chatId, SOCIAL_LINK_WA_MSG.failed(msg))
+    return null
+  }
+
+  await sendSocialLinkWhatsAppText(
+    userId,
+    sessionName,
+    chatId,
+    SOCIAL_LINK_WA_MSG.queued
+  ).catch(() => {})
+
+  return { jobId: job.id }
+}
