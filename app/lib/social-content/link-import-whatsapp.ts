@@ -11,7 +11,14 @@ import {
 } from '@/app/lib/social-content/link-import-whatsapp-config'
 import { normalizeSocialUrl } from '@/app/lib/social-content/link-import'
 import { createServiceRoleClient } from '@/app/lib/supabase/service-role'
-import { getWahaConfig, wahaFetch, wahaFetchWithConfig } from '@/app/lib/waha'
+import { wahaFetch } from '@/app/lib/waha'
+import { normalizePhoneToMsisdn } from '@/app/lib/phone-msisdn'
+import {
+  isSameMsisdnAsSession,
+  isWhatsAppStatusChatId,
+  resolveOutboundChatCandidatesForInbound,
+  sendWhatsAppTextReplyToInbound,
+} from '@/app/lib/whatsapp/send'
 
 export type SocialLinkWhatsAppMeta = {
   chat_id: string
@@ -58,6 +65,34 @@ function isGroupChatId(chatId: string): boolean {
   return chatId.includes('@g.us') || chatId.includes('@newsletter')
 }
 
+function extractInboundMessageText(payload: NonNullable<WahaInboundEnvelope['payload']>): string {
+  const chunks: string[] = []
+  if (typeof payload.body === 'string') chunks.push(payload.body)
+  if (typeof payload.caption === 'string') chunks.push(payload.caption)
+  const data = payload._data
+  if (data && typeof data === 'object') {
+    const d = data as Record<string, unknown>
+    for (const key of ['body', 'matchedText', 'canonicalUrl', 'description', 'title'] as const) {
+      const v = d[key]
+      if (typeof v === 'string' && v.trim()) chunks.push(v)
+    }
+  }
+  return chunks.join('\n').trim()
+}
+
+async function stableReplyChatId(
+  userId: string,
+  sessionName: string,
+  inboundChatId: string
+): Promise<string> {
+  const candidates = await resolveOutboundChatCandidatesForInbound(
+    userId,
+    sessionName,
+    inboundChatId
+  )
+  return candidates[0] || inboundChatId
+}
+
 type WahaInboundEnvelope = {
   event?: string
   session?: string
@@ -69,7 +104,7 @@ type WahaInboundEnvelope = {
     caption?: string
     chatId?: string
     id?: { remote?: string }
-    _data?: { notifyName?: string }
+    _data?: Record<string, unknown>
   }
 }
 
@@ -137,16 +172,15 @@ export async function sendSocialLinkWhatsAppText(
   chatId: string,
   text: string
 ): Promise<void> {
-  const cfg = await getWahaConfig({ userId })
-  const body = text.trim().slice(0, 4000)
-  if (!body) return
-  await wahaFetchWithConfig(cfg, '/api/sendText', {
-    method: 'POST',
-    body: JSON.stringify({
-      session: sessionName,
-      chatId,
-      text: body,
-    }),
+  if (isWhatsAppStatusChatId(chatId)) {
+    console.warn('[social-link-whatsapp] refusing status@broadcast send; resolving self-chat')
+  }
+  await sendWhatsAppTextReplyToInbound({
+    userId,
+    session: sessionName,
+    inboundChatId: chatId,
+    text,
+    enableTyping: false,
   })
 }
 
@@ -177,13 +211,27 @@ export async function handleWahaSocialLinkWebhook(
   if (envelope.event !== 'message') return null
 
   const payload = envelope.payload
-  if (!payload || payload.fromMe === true) return null
+  if (!payload) return null
 
   const sessionName = String(envelope.session || '').trim()
   if (!sessionName) return null
 
-  const chatId = String(payload.chatId || payload.from || '').trim()
+  const chatIdInbound = String(
+    payload.chatId || payload.from || payload.id?.remote || ''
+  ).trim()
+
+  const selfChat =
+    isSameMsisdnAsSession(sessionName, chatIdInbound) ||
+    isSameMsisdnAsSession(sessionName, payload.from || '')
+
+  if (payload.fromMe === true && !selfChat) return null
+
+  let chatId = chatIdInbound
+  if (!chatId && selfChat) {
+    chatId = `${normalizePhoneToMsisdn(sessionName)}@s.whatsapp.net`
+  }
   if (!chatId || isGroupChatId(chatId)) return null
+  if (isWhatsAppStatusChatId(chatId) && !selfChat) return null
 
   const userId =
     (typeof envelope.metadata?.['crmpg.user_id'] === 'string'
@@ -198,7 +246,9 @@ export async function handleWahaSocialLinkWebhook(
     console.warn('[social-link-whatsapp] ensure webhook failed', e)
   })
 
-  const text = String(payload.body || payload.caption || '').trim()
+  const replyChatId = await stableReplyChatId(userId, sessionName, chatId)
+
+  const text = extractInboundMessageText(payload)
   const url = extractBareUrlFromMessageText(text)
 
   if (!url) {
@@ -207,7 +257,7 @@ export async function handleWahaSocialLinkWebhook(
         type: 'user_message',
         text,
       })
-      await sendSocialLinkWhatsAppText(userId, sessionName, chatId, reply).catch(() => {})
+      await sendSocialLinkWhatsAppText(userId, sessionName, replyChatId, reply).catch(() => {})
     }
     return null
   }
@@ -220,7 +270,11 @@ export async function handleWahaSocialLinkWebhook(
       userId,
       url,
       meta: {
-        whatsapp: { chat_id: chatId, session_name: sessionName },
+        whatsapp: {
+          chat_id: replyChatId,
+          session_name: sessionName,
+          inbound_chat_id: chatId,
+        },
         source: 'waha',
       },
     })
@@ -231,7 +285,7 @@ export async function handleWahaSocialLinkWebhook(
       error: msg,
       url,
     })
-    await sendSocialLinkWhatsAppText(userId, sessionName, chatId, reply)
+    await sendSocialLinkWhatsAppText(userId, sessionName, replyChatId, reply)
     return null
   }
 
@@ -240,7 +294,7 @@ export async function handleWahaSocialLinkWebhook(
     url,
     platform: detectSocialLinkPlatform(url),
   })
-  await sendSocialLinkWhatsAppText(userId, sessionName, chatId, ack).catch(() => {})
+  await sendSocialLinkWhatsAppText(userId, sessionName, replyChatId, ack).catch(() => {})
 
   return { jobId: job.id }
 }

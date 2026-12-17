@@ -33,7 +33,7 @@ type WahaChatOverviewRow = { id?: string; name?: string; picture?: string | null
  * Discover a chat that WAHA already knows in its chat store.
  * Important: `lids/pn` mapping doesn't guarantee message API availability.
  */
-async function resolveExistingChatId(
+export async function resolveExistingChatId(
   sessionName: string,
   userId: string,
   candidateIds: string[]

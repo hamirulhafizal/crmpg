@@ -14,6 +14,7 @@ import {
   wasenderSendText,
   wasenderUploadMedia,
 } from '@/app/lib/wasender'
+import { resolveExistingChatId } from '@/app/lib/waha-chat-messages'
 import { wahaFetch, WahaApiError } from '@/app/lib/waha'
 import { WhatsAppApiError } from '@/app/lib/whatsapp/errors'
 import {
@@ -228,6 +229,78 @@ async function runWasenderTypingIndicator(
     console.warn('[whatsapp] wasender composing failed; continuing:', e)
   }
   await randomDelayBetween(minMs, maxMs)
+}
+
+export function isWhatsAppStatusChatId(chatId: string): boolean {
+  const c = chatId.trim().toLowerCase()
+  return c === 'status@broadcast' || c.endsWith('status@broadcast')
+}
+
+/** True when inbound thread is the same MSISDN as the WAHA session (e.g. “Message yourself” / My notes). */
+export function isSameMsisdnAsSession(sessionName: string, chatIdOrPhone: string): boolean {
+  const sessionRaw = sessionName.trim().replace(/@.*/i, '')
+  const otherRaw = chatIdOrPhone.trim().replace(/@.*/i, '')
+  if (!sessionRaw || !otherRaw) return false
+  if (!/^\d{8,15}$/.test(sessionRaw.replace(/\D/g, ''))) return false
+  try {
+    return normalizePhoneToMsisdn(sessionRaw) === normalizePhoneToMsisdn(otherRaw)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolve chat JIDs for replying to an inbound WAHA webhook (handles @lid, self-chat, status@broadcast mixups).
+ */
+export async function resolveOutboundChatCandidatesForInbound(
+  userId: string,
+  session: string,
+  inboundChatId: string
+): Promise<string[]> {
+  const sessionDigits = normalizePhoneToMsisdn(session.replace(/@.*/i, ''))
+  const inbound = inboundChatId.trim()
+
+  if (isWhatsAppStatusChatId(inbound)) {
+    return resolveChatCandidates(userId, session, sessionDigits)
+  }
+
+  const inboundBare = inbound.replace(/@.*/i, '').replace(/\D/g, '')
+  const peerDigits =
+    inboundBare.length >= 8 ? normalizePhoneToMsisdn(inboundBare) : sessionDigits
+
+  const viaPhone = await resolveChatCandidates(userId, session, peerDigits)
+  const phoneJids = [`${peerDigits}@c.us`, `${peerDigits}@s.whatsapp.net`]
+  const known = await resolveExistingChatId(session, userId, [inbound, ...phoneJids, ...viaPhone])
+
+  const ordered: string[] = []
+  if (known && !isWhatsAppStatusChatId(known)) ordered.push(known)
+  if (inbound && !isWhatsAppStatusChatId(inbound)) ordered.push(inbound)
+  for (const c of viaPhone) {
+    if (!isWhatsAppStatusChatId(c)) ordered.push(c)
+  }
+  for (const c of phoneJids) ordered.push(c)
+
+  const unique = Array.from(new Set(ordered.map((x) => x.trim()).filter(Boolean)))
+  if (unique.length > 0) return unique
+  return resolveChatCandidates(userId, session, sessionDigits)
+}
+
+export async function sendWhatsAppTextReplyToInbound(params: {
+  userId: string
+  session: string
+  inboundChatId: string
+  text: string
+  enableTyping?: boolean
+}): Promise<void> {
+  const { userId, session, inboundChatId, text } = params
+  const outbound = text.trim().slice(0, 4000)
+  if (!outbound) return
+
+  const candidates = await resolveOutboundChatCandidatesForInbound(userId, session, inboundChatId)
+  if (params.enableTyping !== false && candidates[0] && !isWhatsAppStatusChatId(candidates[0])) {
+    await runWahaTypingIndicator(userId, session, candidates[0], outbound.length)
+  }
+  await sendWahaTextToChatCandidates(userId, session, candidates, outbound)
 }
 
 async function sendWahaTextToChatCandidates(
