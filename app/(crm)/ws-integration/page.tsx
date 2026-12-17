@@ -72,6 +72,8 @@ type SocialLinkWebhookStatusPayload = {
       message: string
     }
   }>
+  autoRepaired?: boolean
+  repairedSessions?: string[]
 }
 
 function webhookStateLabel(state: SocialLinkWebhookConnectionState): string {
@@ -223,7 +225,13 @@ export default function WahaIntegrationPage() {
         setLinkWebhookStatus(null)
         return
       }
-      setLinkWebhookStatus(data as SocialLinkWebhookStatusPayload)
+      const payload = data as SocialLinkWebhookStatusPayload
+      setLinkWebhookStatus(payload)
+      if (payload.autoRepaired && payload.repairedSessions?.length) {
+        setInfo(
+          `Webhook auto-registered for ${payload.repairedSessions.join(', ')} → ${payload.crm.webhookUrl ?? 'CRM'}.`
+        )
+      }
     } catch {
       setLinkWebhookStatus(null)
     } finally {

@@ -132,6 +132,35 @@ export async function resolveUserIdForWahaSession(sessionName: string): Promise<
   return data.user_id
 }
 
+export const SOCIAL_LINK_WAHA_WEBHOOK_PATH = '/api/webhooks/waha/social-link'
+
+export function isSocialLinkInboundWebhookUrl(url: string | null | undefined): boolean {
+  if (!url) return false
+  return url.includes(SOCIAL_LINK_WAHA_WEBHOOK_PATH)
+}
+
+function urlsMatchForSocialWebhook(registered: string, expected: string): boolean {
+  try {
+    const r = new URL(registered)
+    const e = new URL(expected)
+    return r.pathname === e.pathname && r.hostname === e.hostname
+  } catch {
+    return registered.trim() === expected.trim()
+  }
+}
+
+type WahaWebhookConfig = {
+  url?: string
+  events?: string[]
+  hmac?: { key?: string }
+  customHeaders?: Array<{ name?: string; value?: string }>
+  retries?: { policy?: string; delaySeconds?: number; attempts?: number }
+}
+
+/**
+ * Registers CRM social-link webhook on WAHA. Replaces stale tunnel/dev URLs and
+ * keeps unrelated webhooks on the session.
+ */
 export async function ensureSocialLinkWahaWebhook(userId: string, sessionName: string): Promise<void> {
   if (!(await isSocialLinkWhatsAppUser(userId))) return
 
@@ -142,6 +171,56 @@ export async function ensureSocialLinkWahaWebhook(userId: string, sessionName: s
     return
   }
 
+  let existingConfig: {
+    metadata?: Record<string, unknown>
+    webhooks?: WahaWebhookConfig[]
+  } = {}
+
+  try {
+    const detail = await wahaFetch<{
+      config?: { metadata?: Record<string, unknown>; webhooks?: WahaWebhookConfig[] }
+    }>(`/api/sessions/${encodeURIComponent(sessionName)}`, {}, { userId })
+    existingConfig = detail?.config ?? {}
+  } catch (e) {
+    console.warn('[social-link-whatsapp] could not read session config before webhook PUT', e)
+  }
+
+  const prevHooks = Array.isArray(existingConfig.webhooks) ? existingConfig.webhooks : []
+  const preserved = prevHooks.filter((h) => !isSocialLinkInboundWebhookUrl(h.url))
+  const hadWrongSocial = prevHooks.some(
+    (h) => isSocialLinkInboundWebhookUrl(h.url) && h.url && !urlsMatchForSocialWebhook(h.url, webhookUrl)
+  )
+  const hadCorrect = prevHooks.some(
+    (h) => h.url && urlsMatchForSocialWebhook(h.url, webhookUrl)
+  )
+  const eventsOk = (events: string[] | undefined) => Boolean(events?.includes('message.any'))
+
+  if (hadCorrect && !hadWrongSocial) {
+    const correct = prevHooks.find(
+      (h) => h.url && urlsMatchForSocialWebhook(h.url, webhookUrl)
+    )
+    if (correct && eventsOk(correct.events)) {
+      return
+    }
+  }
+
+  const socialHook: WahaWebhookConfig = {
+    url: webhookUrl,
+    // `message` skips fromMe; My notes / message-yourself needs message.any
+    events: ['message.any'],
+    hmac: { key: secret },
+    customHeaders: [{ name: 'X-CRM-Waha-Webhook', value: secret }],
+    retries: { policy: 'linear', delaySeconds: 2, attempts: 8 },
+  }
+
+  const metadata = {
+    ...(existingConfig.metadata && typeof existingConfig.metadata === 'object'
+      ? existingConfig.metadata
+      : {}),
+    'crmpg.user_id': userId,
+    'crmpg.feature': 'social-link-import',
+  }
+
   await wahaFetch(
     `/api/sessions/${encodeURIComponent(sessionName)}`,
     {
@@ -149,25 +228,19 @@ export async function ensureSocialLinkWahaWebhook(userId: string, sessionName: s
       body: JSON.stringify({
         name: sessionName,
         config: {
-          metadata: {
-            'crmpg.user_id': userId,
-            'crmpg.feature': 'social-link-import',
-          },
-          webhooks: [
-            {
-              url: webhookUrl,
-              // `message` skips fromMe; My notes / message-yourself needs message.any
-              events: ['message.any'],
-              hmac: { key: secret },
-              customHeaders: [{ name: 'X-CRM-Waha-Webhook', value: secret }],
-              retries: { policy: 'linear', delaySeconds: 2, attempts: 8 },
-            },
-          ],
+          metadata,
+          webhooks: [...preserved, socialHook],
         },
       }),
     },
     { userId }
   )
+
+  if (hadWrongSocial) {
+    console.info(
+      `[social-link-whatsapp] replaced stale social-link webhook on ${sessionName} → ${webhookUrl}`
+    )
+  }
 }
 
 export async function sendSocialLinkWhatsAppText(

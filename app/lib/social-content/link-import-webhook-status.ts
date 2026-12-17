@@ -3,7 +3,10 @@ import {
   socialLinkWhatsAppWebhookSecret,
   socialLinkWhatsAppWebhookUrl,
 } from '@/app/lib/social-content/link-import-whatsapp-config'
-import { ensureSocialLinkWahaWebhook } from '@/app/lib/social-content/link-import-whatsapp'
+import {
+  ensureSocialLinkWahaWebhook,
+  isSocialLinkInboundWebhookUrl,
+} from '@/app/lib/social-content/link-import-whatsapp'
 import { getWahaConfig, wahaFetch } from '@/app/lib/waha'
 import { isWorkingWhatsAppSessionStatus } from '@/app/lib/whatsapp/session-status'
 import { getWhatsAppServerConfig } from '@/app/lib/whatsapp/resolve'
@@ -45,6 +48,9 @@ export type SocialLinkWebhookStatusPayload = {
     hint: string
   }
   sessions: SocialLinkWebhookSessionStatus[]
+  /** True when server auto-registered/repaired WAHA webhooks on this request. */
+  autoRepaired?: boolean
+  repairedSessions?: string[]
 }
 
 function wsUrlFromHttpBase(baseUrl: string): string {
@@ -121,11 +127,59 @@ function describeWebhookState(input: {
   }
   return {
     state: 'misconfigured',
-    message: `Registered URL or events do not match CRM (${input.registeredUrl}).`,
+    message: `Registered URL or events do not match CRM (${input.registeredUrl}). Re-registering automatically…`,
   }
 }
 
-export async function loadSocialLinkWebhookStatus(userId: string): Promise<SocialLinkWebhookStatusPayload> {
+async function readSessionSocialWebhook(
+  userId: string,
+  sessionName: string,
+  expectedUrl: string | null
+): Promise<{
+  registeredUrl: string | null
+  events: string[]
+  sessionStatus: string
+}> {
+  let registeredUrl: string | null = null
+  let events: string[] = []
+  let sessionStatus = ''
+  try {
+    const detail = await wahaFetch<{
+      status?: string
+      config?: { webhooks?: Array<{ url?: string; events?: string[] }> }
+    }>(`/api/sessions/${encodeURIComponent(sessionName)}`, {}, { userId })
+    sessionStatus = String(detail?.status || '')
+    const hooks = detail?.config?.webhooks ?? []
+    const socialHooks = hooks.filter((h) => isSocialLinkInboundWebhookUrl(h.url))
+    let match =
+      expectedUrl && socialHooks.length
+        ? socialHooks.find((h) => h.url === expectedUrl)
+        : undefined
+    if (!match && expectedUrl && socialHooks.length) {
+      match = socialHooks.find((h) => {
+        if (!h.url) return false
+        try {
+          const r = new URL(h.url)
+          const e = new URL(expectedUrl)
+          return r.pathname === e.pathname && r.hostname === e.hostname
+        } catch {
+          return false
+        }
+      })
+    }
+    const chosen = match ?? socialHooks[0] ?? hooks[0]
+    if (chosen?.url) registeredUrl = chosen.url
+    if (Array.isArray(chosen?.events)) events = chosen.events
+  } catch {
+  }
+  return { registeredUrl, events, sessionStatus }
+}
+
+export async function loadSocialLinkWebhookStatus(
+  userId: string,
+  options?: { autoRepair?: boolean }
+): Promise<SocialLinkWebhookStatusPayload> {
+  const autoRepair = options?.autoRepair !== false
   const cfg = await getWhatsAppServerConfig({ userId })
   const featureEnabled = await isSocialLinkWhatsAppUser(userId)
   const expectedUrl = await socialLinkWhatsAppWebhookUrl()
@@ -145,45 +199,33 @@ export async function loadSocialLinkWebhookStatus(userId: string): Promise<Socia
   }
 
   const sessionsListed = await listWhatsAppSessions(userId)
-  const sessionStatuses: SocialLinkWebhookSessionStatus[] = []
+  const repairedSessions: string[] = []
 
-  if (cfg.provider === 'waha' && featureEnabled) {
+  const buildSessionStatuses = async (): Promise<SocialLinkWebhookSessionStatus[]> => {
+    const sessionStatuses: SocialLinkWebhookSessionStatus[] = []
+
+    if (cfg.provider !== 'waha' || !featureEnabled) return sessionStatuses
+
     for (const s of sessionsListed) {
-      let registeredUrl: string | null = null
-      let events: string[] = []
-      try {
-        const detail = await wahaFetch<{
-          status?: string
-          config?: { webhooks?: Array<{ url?: string; events?: string[] }> }
-        }>(`/api/sessions/${encodeURIComponent(s.name)}`, {}, { userId })
-        const hooks = detail?.config?.webhooks ?? []
-        const socialHooks = hooks.filter(
-          (h) => h.url && h.url.includes('/api/webhooks/waha/social-link')
-        )
-        const match =
-          (expectedUrl
-            ? socialHooks.find((h) => h.url === expectedUrl)
-            : undefined) ??
-          socialHooks[0] ??
-          hooks[0]
-        if (match?.url) registeredUrl = match.url
-        if (Array.isArray(match?.events)) events = match.events
-      } catch {
-        // session config not readable — treat as missing
-      }
+      const { registeredUrl, events, sessionStatus } = await readSessionSocialWebhook(
+        userId,
+        s.name,
+        expectedUrl
+      )
+      const liveStatus = sessionStatus || s.status
 
       const { state, message } = describeWebhookState({
         enabled: featureEnabled,
         secretConfigured,
         expectedUrl,
-        sessionStatus: s.status,
+        sessionStatus: liveStatus,
         registeredUrl,
         events,
       })
 
       sessionStatuses.push({
         sessionName: s.name,
-        sessionStatus: s.status,
+        sessionStatus: liveStatus,
         webhook: {
           state,
           expectedUrl,
@@ -192,6 +234,30 @@ export async function loadSocialLinkWebhookStatus(userId: string): Promise<Socia
           message,
         },
       })
+    }
+    return sessionStatuses
+  }
+
+  let sessionStatuses = await buildSessionStatuses()
+
+  if (autoRepair && cfg.provider === 'waha' && featureEnabled && secretConfigured && expectedUrl) {
+    for (const s of sessionStatuses) {
+      const needsRepair =
+        isWorkingWhatsAppSessionStatus(s.sessionStatus) &&
+        (s.webhook.state === 'missing' || s.webhook.state === 'misconfigured')
+      if (!needsRepair) continue
+      try {
+        await ensureSocialLinkWahaWebhook(userId, s.sessionName)
+        repairedSessions.push(s.sessionName)
+      } catch (e) {
+        console.warn(
+          `[social-link-webhook] auto-repair failed session=${s.sessionName}`,
+          e
+        )
+      }
+    }
+    if (repairedSessions.length > 0) {
+      sessionStatuses = await buildSessionStatuses()
     }
   }
 
@@ -210,6 +276,8 @@ export async function loadSocialLinkWebhookStatus(userId: string): Promise<Socia
       hint: 'Production uses HTTPS webhooks. WAHA WebSocket is optional for server-side debugging only.',
     },
     sessions: sessionStatuses,
+    autoRepaired: repairedSessions.length > 0,
+    repairedSessions: repairedSessions.length ? repairedSessions : undefined,
   }
 }
 

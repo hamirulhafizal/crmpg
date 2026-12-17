@@ -169,13 +169,11 @@ curl -sS -X PUT "$WAHA_BASE_URL/api/sessions/60123456789" \
   }'
 ```
 
-**CRM auto-connect (to implement):**
+**CRM auto-connect (implemented):**
 
-1. On `listWhatsAppSessions` / status poll when `status === 'WORKING'`.
-2. If `waha_user_sessions.meta.social_link_webhook_at` is missing or stale → `PUT` session config above.
-3. Store `social_link_webhook_at` in session row or `meta` jsonb.
-
-Hook points: `app/lib/whatsapp/session-status.ts`, `startWhatsAppSession`, or a small cron `sync-waha-social-webhooks`.
+1. When session status becomes `WORKING` (`session-status.ts`) → `ensureSocialLinkWahaWebhook`.
+2. WhatsApp Integration page loads `GET /api/waha/social-link-webhook-status` → if **missing** or **misconfigured** (e.g. stale `trycloudflare.com` dev URL), auto-repair via same helper.
+3. `ensureSocialLinkWahaWebhook` **merges** WAHA `config.webhooks`: drops other `/api/webhooks/waha/social-link` URLs, keeps unrelated hooks, sets production URL + `message.any`.
 
 ---
 
