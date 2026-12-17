@@ -268,11 +268,31 @@ export async function resolveOutboundChatCandidatesForInbound(
   const peerDigits =
     inboundBare.length >= 8 ? normalizePhoneToMsisdn(inboundBare) : sessionDigits
 
+  const selfThread = peerDigits === sessionDigits
+  const meJids: string[] = []
+  if (selfThread) {
+    try {
+      const detail = await wahaFetch<{ me?: { lid?: string; id?: string; jid?: string } }>(
+        `/api/sessions/${encodeURIComponent(session)}`,
+        { method: 'GET' },
+        { userId }
+      )
+      for (const j of [detail?.me?.lid, detail?.me?.jid, detail?.me?.id]) {
+        if (j?.trim()) meJids.push(j.trim())
+      }
+    } catch {
+      // optional
+    }
+  }
+
   const viaPhone = await resolveChatCandidates(userId, session, peerDigits)
   const phoneJids = [`${peerDigits}@c.us`, `${peerDigits}@s.whatsapp.net`]
   const known = await resolveExistingChatId(session, userId, [inbound, ...phoneJids, ...viaPhone])
 
   const ordered: string[] = []
+  for (const j of meJids) {
+    if (!isWhatsAppStatusChatId(j)) ordered.push(j)
+  }
   if (known && !isWhatsAppStatusChatId(known)) ordered.push(known)
   if (inbound && !isWhatsAppStatusChatId(inbound)) ordered.push(inbound)
   for (const c of viaPhone) {

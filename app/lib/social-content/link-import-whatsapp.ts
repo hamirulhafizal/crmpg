@@ -97,12 +97,15 @@ type WahaInboundEnvelope = {
   event?: string
   session?: string
   metadata?: Record<string, unknown>
+  me?: { id?: string; lid?: string; jid?: string }
   payload?: {
     from?: string
     fromMe?: boolean
+    source?: string
     body?: string
     caption?: string
     chatId?: string
+    to?: string
     id?: { remote?: string }
     _data?: Record<string, unknown>
   }
@@ -153,7 +156,8 @@ export async function ensureSocialLinkWahaWebhook(userId: string, sessionName: s
           webhooks: [
             {
               url: webhookUrl,
-              events: ['message'],
+              // `message` skips fromMe; My notes / message-yourself needs message.any
+              events: ['message.any'],
               hmac: { key: secret },
               customHeaders: [{ name: 'X-CRM-Waha-Webhook', value: secret }],
               retries: { policy: 'linear', delaySeconds: 2, attempts: 8 },
@@ -205,24 +209,55 @@ export function readWhatsAppMeta(meta: Record<string, unknown> | null | undefine
   return { chat_id, session_name }
 }
 
+function isSelfNotesChat(
+  sessionName: string,
+  chatId: string,
+  from: string,
+  to: string,
+  me?: WahaInboundEnvelope['me']
+): boolean {
+  if (
+    isSameMsisdnAsSession(sessionName, chatId) ||
+    isSameMsisdnAsSession(sessionName, from) ||
+    isSameMsisdnAsSession(sessionName, to)
+  ) {
+    return true
+  }
+  const meIds = [me?.lid, me?.id, me?.jid].filter((x): x is string => Boolean(x?.trim()))
+  for (const id of meIds) {
+    const bare = id.split('@')[0] || ''
+    if (chatId.includes(id) || (bare && chatId.startsWith(bare))) return true
+    if (from.includes(id) || (bare && from.includes(bare))) return true
+  }
+  return false
+}
+
 export async function handleWahaSocialLinkWebhook(
   envelope: WahaInboundEnvelope
 ): Promise<{ jobId: string } | null> {
-  if (envelope.event !== 'message') return null
+  const event = String(envelope.event || '').trim()
+  if (event !== 'message' && event !== 'message.any') return null
 
   const payload = envelope.payload
   if (!payload) return null
+
+  // Ignore our own sendText replies (prevents message.any loops)
+  if (String(payload.source || '').toLowerCase() === 'api') return null
 
   const sessionName = String(envelope.session || '').trim()
   if (!sessionName) return null
 
   const chatIdInbound = String(
-    payload.chatId || payload.from || payload.id?.remote || ''
+    payload.chatId || payload.from || payload.to || payload.id?.remote || ''
   ).trim()
 
-  const selfChat =
-    isSameMsisdnAsSession(sessionName, chatIdInbound) ||
-    isSameMsisdnAsSession(sessionName, payload.from || '')
+  const selfChat = isSelfNotesChat(
+    sessionName,
+    chatIdInbound,
+    payload.from || '',
+    payload.to || '',
+    envelope.me
+  )
 
   if (payload.fromMe === true && !selfChat) return null
 

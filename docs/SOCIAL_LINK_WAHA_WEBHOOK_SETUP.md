@@ -85,7 +85,7 @@ Use on the **WAHA Docker/host** when every session should notify the same CRM en
 WAHA_API_KEY=your-waha-api-key
 
 WHATSAPP_HOOK_URL=https://www.emas-pg.com/api/webhooks/waha/social-link
-WHATSAPP_HOOK_EVENTS=message
+WHATSAPP_HOOK_EVENTS=message.any
 WHATSAPP_HOOK_HMAC_KEY=<same-as-WAHA_SOCIAL_LINK_WEBHOOK_SECRET>
 WHATSAPP_HOOK_RETRIES_POLICY=linear
 WHATSAPP_HOOK_RETRIES_DELAY_SECONDS=2
@@ -95,7 +95,8 @@ WHATSAPP_HOOK_CUSTOM_HEADERS=X-CRM-Waha-Webhook:<WAHA_SOCIAL_LINK_WEBHOOK_SECRET
 
 Notes:
 
-- Prefer `message` only (not `*`) to limit traffic.
+- Use **`message.any`** (not `message` only) so **My notes / message-yourself** (`fromMe`) reaches CRM. CRM ignores `source: api` to avoid reply loops.
+- Do not use `*` — too noisy for production.
 - Global hooks **do not** show in `GET /api/sessions` `config.webhooks`; they still fire.
 - CRM must accept the [event envelope](https://waha.devlike.pro/docs/how-to/events/#structure): `event`, `session`, `payload`, optional `metadata`.
 
@@ -124,7 +125,7 @@ curl -sS -X POST "$WAHA_BASE_URL/api/sessions" \
       "webhooks": [
         {
           "url": "https://www.emas-pg.com/api/webhooks/waha/social-link",
-          "events": ["message"],
+          "events": ["message.any"],
           "hmac": { "key": "'"$WAHA_SOCIAL_LINK_WEBHOOK_SECRET"'" },
           "customHeaders": [
             {
@@ -160,7 +161,7 @@ curl -sS -X PUT "$WAHA_BASE_URL/api/sessions/60123456789" \
       "webhooks": [
         {
           "url": "https://www.emas-pg.com/api/webhooks/waha/social-link",
-          "events": ["message"],
+          "events": ["message.any"],
           "hmac": { "key": "'"$WAHA_SOCIAL_LINK_WEBHOOK_SECRET"'" }
         }
       ]

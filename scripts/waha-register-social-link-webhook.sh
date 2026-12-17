@@ -25,7 +25,7 @@ curl -sS -X PUT "${WAHA_BASE}/api/sessions/${SESSION}" \
         metadata: { "crmpg.user_id": $uid, "crmpg.feature": "social-link-import" },
         webhooks: [{
           url: $url,
-          events: ["message"],
+          events: ["message.any"],
           hmac: { key: $secret },
           customHeaders: [{ name: "X-CRM-Waha-Webhook", value: $secret }],
           retries: { policy: "linear", delaySeconds: 2, attempts: 10 }

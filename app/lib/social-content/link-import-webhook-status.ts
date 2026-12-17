@@ -109,7 +109,10 @@ function describeWebhookState(input: {
   } else if (input.registeredUrl) {
     urlOk = input.registeredUrl.includes('/api/webhooks/waha/social-link')
   }
-  const eventsOk = input.events.length === 0 || input.events.includes('message')
+  const eventsOk =
+    input.events.length === 0 ||
+    input.events.includes('message.any') ||
+    input.events.includes('message')
   if (urlOk && eventsOk) {
     return {
       state: 'connected',
