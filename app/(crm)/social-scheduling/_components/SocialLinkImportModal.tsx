@@ -160,7 +160,7 @@ export function SocialLinkImportModal({ open, onClose, onImported }: Props) {
 
               <p className="text-[11px] leading-relaxed text-white/40">
                 We download the video, write a BM caption from its context, add{' '}
-                <span className="text-white/55">Kredit: @owner</span>, and your CTA
+                <span className="text-white/55">Kredit: owner</span>, and your CTA
                 (pg2u.my + WhatsApp).
               </p>
 

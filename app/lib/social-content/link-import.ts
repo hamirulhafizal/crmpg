@@ -575,7 +575,7 @@ function buildTemplateRepostCaption(input: {
     `Link: ${input.cta.profileUrl}`,
     `WhatsApp: ${input.cta.whatsappDisplay}`,
     '',
-    `Kredit: @${credit}`,
+    `Kredit: ${credit}`,
     DEALER_FOOTER,
   ].join('\n')
 }
@@ -612,7 +612,7 @@ WAJIB struktur:
 4) CTA jelas dengan DUA baris EXACT ini (jangan ubah URL/nombor):
 Link: ${input.cta.profileUrl}
 WhatsApp: ${input.cta.whatsappDisplay}
-5) Credit EXACT satu baris: Kredit: @${credit}
+5) Credit EXACT satu baris: Kredit: ${credit}
 6) Tutup EXACT dengan footer dealer tanpa ubah:
 ${DEALER_FOOTER}
 
@@ -635,8 +635,8 @@ Elak emoji berlebihan. Nada motivate + engaging. Jangan tipu claim. Jangan padam
     let text = completion.choices[0]?.message?.content?.trim()
     if (!text) return { caption: template, source: 'template' }
 
-    if (!/Kredit:\s*@/i.test(text)) {
-      text = `${text.trim()}\n\nKredit: @${credit}`
+    if (!/Kredit:\s*/i.test(text)) {
+      text = `${text.trim()}\n\nKredit: ${credit}`
     }
     if (!text.includes(input.cta.profileUrl)) {
       text = `${text.trim()}\nLink: ${input.cta.profileUrl}`
