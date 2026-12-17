@@ -343,6 +343,10 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       throw new Error(`Video exceeds ${settings.sizeLimitsMb.video} MB limit.`)
     }
 
+    const { probeVideoDurationSec } = await import('@/app/lib/social-content/chrome-safe-video')
+    const sourceVideoBuffer = Buffer.from(downloaded.buffer)
+    const durationSec = await probeVideoDurationSec(sourceVideoBuffer)
+
     const capLabel = hasWhatsApp ? 'Menjana kapsyen BM…' : 'Generating BM caption…'
     await heartbeat(jobId, owner, capLabel, 55)
     if (hasWhatsApp) await notifyWhatsAppProgress(claimed, capLabel)
@@ -411,14 +415,28 @@ export async function processLinkImportJob(jobId: string): Promise<void> {
       const { publishLinkImportToAllChannels } = await import(
         '@/app/lib/social-content/link-import-publish'
       )
-      const pubLabel = 'Menerbitkan ke channel sosial…'
-      await heartbeat(jobId, owner, pubLabel, 88)
-      await notifyWhatsAppProgress(claimed, pubLabel)
+      const trimLabel =
+        durationSec && durationSec > 65
+          ? 'Menyesuaikan & memotong video ikut had platform…'
+          : 'Menerbitkan ke channel sosial…'
+      await heartbeat(jobId, owner, trimLabel, 88)
+      await notifyWhatsAppProgress(claimed, trimLabel)
       const pub = await publishLinkImportToAllChannels(claimed.user_id, {
         caption,
         mediaUrl: uploaded.publicUrl,
+        sourceAssetId: asset.id,
+        sourceVideoBuffer,
+        durationSec,
+        originalFilename,
       })
       channelCount = pub.channelCount
+      if (pub.trimNotes.length > 0) {
+        const note = pub.trimNotes.slice(0, 2).join('; ')
+        await notifyWhatsAppProgress(
+          claimed,
+          note.length > 120 ? `${note.slice(0, 117)}…` : note
+        ).catch(() => {})
+      }
     }
 
     const baseMeta =

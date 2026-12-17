@@ -307,7 +307,7 @@ await wahaFetchWithConfig(cfg, '/api/sendText', {
 | --- | --- |
 | 1 | **Personal** — dealer’s own linked WAHA session (1:1 chat). |
 | 2 | **WAHA only** (`provider_type !== wasender`). |
-| 3 | **Auto publish** — after import, `publishMode: now` to **all connected** TryPost channels (WhatsApp-triggered jobs only). Web paste-link UI still library-only. |
+| 3 | **Auto publish** — after import, `publishMode: now` to **all connected** TryPost channels (WhatsApp-triggered jobs only). Web paste-link UI still library-only. Same **caption limits** and **per-channel video trim** as Social Scheduling (Create Post → Customize). |
 | 4 | **BM** status messages on WhatsApp. |
 | 5 | **1:1** — ignore `@g.us` groups. |
 | 6 | **Bare URL** in message body. |
