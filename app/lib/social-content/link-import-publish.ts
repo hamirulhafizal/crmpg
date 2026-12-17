@@ -34,11 +34,17 @@ export async function publishLinkImportToAllChannels(
       accountMaxLength: ch.max_content_length,
       mediaCount: 1,
     })
+    const meta: Record<string, unknown> = {}
+    if (ch.platform === 'tiktok') {
+      meta.privacy_level = 'PUBLIC_TO_EVERYONE'
+    }
+
     return {
       socialAccountId: ch.id,
       content,
       contentType,
       mediaUrls: [input.mediaUrl],
+      ...(Object.keys(meta).length ? { meta } : {}),
     }
   })
 

@@ -252,6 +252,26 @@ export function isSameMsisdnAsSession(sessionName: string, chatIdOrPhone: string
 /**
  * Resolve chat JIDs for replying to an inbound WAHA webhook (handles @lid, self-chat, status@broadcast mixups).
  */
+async function sessionMeJids(
+  userId: string,
+  session: string
+): Promise<string[]> {
+  try {
+    const detail = await wahaFetch<{ me?: { lid?: string; id?: string; jid?: string } }>(
+      `/api/sessions/${encodeURIComponent(session)}`,
+      { method: 'GET' },
+      { userId }
+    )
+    const out: string[] = []
+    for (const j of [detail?.me?.lid, detail?.me?.jid, detail?.me?.id]) {
+      if (j?.trim()) out.push(j.trim())
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
 export async function resolveOutboundChatCandidatesForInbound(
   userId: string,
   session: string,
@@ -264,26 +284,27 @@ export async function resolveOutboundChatCandidatesForInbound(
     return resolveChatCandidates(userId, session, sessionDigits)
   }
 
+  // WhatsApp LID JIDs are not MSISDN — never run normalizePhoneToMsisdn on them.
+  if (/@lid$/i.test(inbound)) {
+    const meJids = await sessionMeJids(userId, session)
+    const known = await resolveExistingChatId(session, userId, [inbound, ...meJids])
+    const ordered: string[] = []
+    if (inbound) ordered.push(inbound)
+    if (known && known !== inbound) ordered.push(known)
+    for (const j of meJids) {
+      if (j && j !== inbound) ordered.push(j)
+    }
+    const unique = Array.from(new Set(ordered.filter(Boolean)))
+    if (unique.length > 0) return unique
+    return [inbound]
+  }
+
   const inboundBare = inbound.replace(/@.*/i, '').replace(/\D/g, '')
   const peerDigits =
     inboundBare.length >= 8 ? normalizePhoneToMsisdn(inboundBare) : sessionDigits
 
   const selfThread = peerDigits === sessionDigits
-  const meJids: string[] = []
-  if (selfThread) {
-    try {
-      const detail = await wahaFetch<{ me?: { lid?: string; id?: string; jid?: string } }>(
-        `/api/sessions/${encodeURIComponent(session)}`,
-        { method: 'GET' },
-        { userId }
-      )
-      for (const j of [detail?.me?.lid, detail?.me?.jid, detail?.me?.id]) {
-        if (j?.trim()) meJids.push(j.trim())
-      }
-    } catch {
-      // optional
-    }
-  }
+  const meJids = selfThread ? await sessionMeJids(userId, session) : []
 
   const viaPhone = await resolveChatCandidates(userId, session, peerDigits)
   const phoneJids = [`${peerDigits}@c.us`, `${peerDigits}@s.whatsapp.net`]
