@@ -19,7 +19,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  if (!verifySocialLinkWahaWebhook(request)) {
+  if (!(await verifySocialLinkWahaWebhook(request))) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 

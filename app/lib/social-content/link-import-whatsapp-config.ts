@@ -36,17 +36,7 @@ export async function isSocialLinkWhatsAppUser(userId: string): Promise<boolean>
   return Boolean(devId && devId === userId)
 }
 
-export function socialLinkWhatsAppWebhookSecret(): string | null {
-  const s = (process.env.WAHA_SOCIAL_LINK_WEBHOOK_SECRET || '').trim()
-  return s || null
-}
-
-export function socialLinkWhatsAppWebhookUrl(): string | null {
-  const explicit = (process.env.SOCIAL_LINK_WHATSAPP_WEBHOOK_URL || '').trim()
-  if (explicit) return explicit.replace(/\/$/, '')
-  const app =
-    (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/$/, '') ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '')
-  if (!app) return null
-  return `${app}/api/webhooks/waha/social-link`
-}
+export {
+  socialLinkWebhookPublicUrl as socialLinkWhatsAppWebhookUrl,
+  socialLinkWebhookSecret as socialLinkWhatsAppWebhookSecret,
+} from '@/app/lib/social-content/social-link-waha-settings'

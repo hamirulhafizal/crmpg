@@ -116,8 +116,8 @@ function describeWebhookState(input: {
 export async function loadSocialLinkWebhookStatus(userId: string): Promise<SocialLinkWebhookStatusPayload> {
   const cfg = await getWhatsAppServerConfig({ userId })
   const featureEnabled = await isSocialLinkWhatsAppUser(userId)
-  const expectedUrl = socialLinkWhatsAppWebhookUrl()
-  const secretConfigured = Boolean(socialLinkWhatsAppWebhookSecret())
+  const expectedUrl = await socialLinkWhatsAppWebhookUrl()
+  const secretConfigured = Boolean(await socialLinkWhatsAppWebhookSecret())
 
   let wahaWsUrl: string | null = null
   try {

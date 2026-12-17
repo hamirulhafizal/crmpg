@@ -17,8 +17,8 @@ export type SocialLinkWhatsAppMeta = {
 const URL_IN_TEXT =
   /https?:\/\/[^\s<>"']+|(?:youtube\.com|youtu\.be|instagram\.com|tiktok\.com|facebook\.com|fb\.watch)[^\s<>"']*/gi
 
-export function verifySocialLinkWahaWebhook(request: Request): boolean {
-  const secret = socialLinkWhatsAppWebhookSecret()
+export async function verifySocialLinkWahaWebhook(request: Request): Promise<boolean> {
+  const secret = await socialLinkWhatsAppWebhookSecret()
   if (!secret) return false
   const header = request.headers.get('x-crm-waha-webhook')?.trim()
   return header === secret
@@ -93,8 +93,8 @@ export async function resolveUserIdForWahaSession(sessionName: string): Promise<
 export async function ensureSocialLinkWahaWebhook(userId: string, sessionName: string): Promise<void> {
   if (!(await isSocialLinkWhatsAppUser(userId))) return
 
-  const webhookUrl = socialLinkWhatsAppWebhookUrl()
-  const secret = socialLinkWhatsAppWebhookSecret()
+  const webhookUrl = await socialLinkWhatsAppWebhookUrl()
+  const secret = await socialLinkWhatsAppWebhookSecret()
   if (!webhookUrl || !secret) {
     console.warn('[social-link-whatsapp] webhook URL or WAHA_SOCIAL_LINK_WEBHOOK_SECRET not set')
     return
