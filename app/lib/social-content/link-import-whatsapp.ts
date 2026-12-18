@@ -16,6 +16,7 @@ import { normalizePhoneToMsisdn } from '@/app/lib/phone-msisdn'
 import {
   isSameMsisdnAsSession,
   isWhatsAppStatusChatId,
+  sendWhatsAppTextReplyToInbound,
 } from '@/app/lib/whatsapp/send'
 
 export type SocialLinkWhatsAppMeta = {
@@ -73,6 +74,26 @@ function extractUserTypedMessageText(payload: NonNullable<WahaInboundEnvelope['p
     if (typeof body === 'string' && body.trim()) chunks.push(body.trim())
   }
   return chunks.join('\n').trim()
+}
+
+/** Self-chat paste: URL may live in link-preview metadata when body is empty (common for FB Reels). */
+function extractSocialVideoUrlFromSelfChat(
+  payload: NonNullable<WahaInboundEnvelope['payload']>
+): string | null {
+  const typed = extractUserTypedMessageText(payload)
+  const fromTyped = extractBareUrlFromMessageText(typed)
+  if (fromTyped) return fromTyped
+
+  const data = payload._data
+  if (!data || typeof data !== 'object') return null
+  const d = data as Record<string, unknown>
+  for (const key of ['matchedText', 'canonicalUrl', 'description'] as const) {
+    const v = d[key]
+    if (typeof v !== 'string' || !v.trim()) continue
+    const candidate = extractBareUrlFromMessageText(v)
+    if (candidate && isLikelySocialVideoUrl(candidate)) return candidate
+  }
+  return null
 }
 
 async function resolveSelfNotesReplyChatId(
@@ -248,11 +269,22 @@ export async function sendSocialLinkWhatsAppText(
     target = await resolveSelfNotesReplyChatId(sessionName, chatId)
   }
 
-  await wahaFetch(
-    '/api/sendText',
-    { method: 'POST', body: JSON.stringify({ session: sessionName, chatId: target, text: outbound }) },
-    { userId }
-  )
+  try {
+    await wahaFetch(
+      '/api/sendText',
+      { method: 'POST', body: JSON.stringify({ session: sessionName, chatId: target, text: outbound }) },
+      { userId }
+    )
+  } catch (directErr) {
+    console.warn('[social-link-whatsapp] direct sendText failed, retrying via chat resolve', directErr)
+    await sendWhatsAppTextReplyToInbound({
+      userId,
+      session: sessionName,
+      inboundChatId: target,
+      text: outbound,
+      enableTyping: false,
+    })
+  }
 }
 
 export const SOCIAL_LINK_WA_MSG = {
@@ -295,6 +327,7 @@ function isSelfNotesChat(
     const bare = id.split('@')[0] || ''
     if (chatId.includes(id) || (bare && chatId.startsWith(bare))) return true
     if (from.includes(id) || (bare && from.includes(bare))) return true
+    if (to.includes(id) || (bare && to.includes(bare))) return true
   }
   return false
 }
@@ -354,7 +387,7 @@ export async function handleWahaSocialLinkWebhook(
   const replyChatId = await resolveSelfNotesReplyChatId(sessionName, chatId)
 
   const text = extractUserTypedMessageText(payload)
-  const url = extractBareUrlFromMessageText(text)
+  const url = extractSocialVideoUrlFromSelfChat(payload)
 
   if (!url) {
     if (text) {
